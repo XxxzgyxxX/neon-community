@@ -1,0 +1,117 @@
+# ZGY VOZ — bot de call da ZGY HUB 🎙️
+
+Esse é o **segundo bot** do servidor, só pra call de voz: entra na call,
+fala texto e toca música. O bot principal (texto, `!limpar` etc.) continua
+como está — esse aqui é separado e **não tem permissão de apagar nada**.
+
+Segue os passos na ordem. Dá pra fazer quase tudo pelo celular.
+
+---
+
+## Passo 1 — Criar o bot no Discord (5 min)
+
+1. Abre **discord.com/developers/applications** no navegador e entra com tua conta.
+2. Aperta **New Application**, nome: **ZGY VOZ**. Confirma.
+3. No menu da esquerda, entra em **Bot**.
+4. Aperta **Reset Token** → **Yes, do it!** → copia o token que aparecer.
+   - ⚠️ **Esse token é a senha do bot.** Não manda pra ninguém, nem no chat,
+     nem em print. Tu vai colar ele só lá no Railway (Passo 3).
+5. Ainda na página **Bot**, desce até **Privileged Gateway Intents** e liga:
+   - **Message Content Intent** (pra ele enxergar os comandos)
+   - Salva (**Save Changes**).
+6. Volta em **General Information** e copia o **Application ID** (um número
+   comprido). Tu vai usar no próximo passo.
+
+## Passo 2 — Colocar o bot no servidor
+
+Monta este link trocando `SEU_APPLICATION_ID` pelo número que tu copiou:
+
+```
+https://discord.com/oauth2/authorize?client_id=SEU_APPLICATION_ID&scope=bot&permissions=36703232
+```
+
+Abre o link, escolhe o servidor **ZGY HUB - COMMUNITY** e autoriza.
+
+Essas permissões (36703232) são só as mínimas de voz:
+ver canais, enviar mensagens, **conectar**, **falar** e usar atividade de voz.
+**Nada de administrador, nada de apagar mensagens.** É de propósito, por segurança.
+
+## Passo 3 — Hospedar no Railway (ele fica online 24h)
+
+1. Cria conta em **railway.app** (dá pra entrar com GitHub).
+2. Sobe estes arquivos pra um repositório no teu GitHub
+   (`voice_bot.py`, `requirements.txt`, `Procfile`, `nixpacks.toml`,
+   `railway.json`, `.gitignore`).
+   - ⚠️ **NÃO sobe o token** nem arquivo `.env` pro GitHub. O `.gitignore`
+     já protege isso.
+3. No Railway: **New Project → Deploy from GitHub repo** → escolhe o repositório.
+4. Abre o serviço criado → aba **Variables** → **New Variable**:
+   - Nome: `DISCORD_TOKEN`
+   - Valor: cola o token do Passo 1 (só o token, sem a palavra "Bot" na frente)
+5. O Railway instala tudo sozinho (o `nixpacks.toml` já pede Python + ffmpeg)
+   e liga o bot. Na aba **Deployments → View Logs** deve aparecer:
+   `ZGY VOZ online como ZGY VOZ#...`
+6. Pronto! Vai no Discord e testa: entra numa call e manda `!call` no chat.
+
+> O plano gratuito do Railway tem limite de horas por mês. Se acabar, o bot
+> dorme até o mês virar ou tu assinar o plano pago. Alternativa grátis:
+> rodar no teu PC (Passo 4).
+
+## Passo 4 — Alternativa: rodar no teu PC
+
+Precisa de **Python 3.10+** e **ffmpeg** instalados.
+
+```bash
+pip install -r requirements.txt
+```
+
+Windows (PowerShell):
+```powershell
+$env:DISCORD_TOKEN = "cola_o_token_aqui"
+python voice_bot.py
+```
+
+Linux/Mac:
+```bash
+DISCORD_TOKEN="cola_o_token_aqui" python3 voice_bot.py
+```
+
+Enquanto o PC estiver ligado e o programa rodando, o bot fica na call.
+Fechou o programa = bot sai.
+
+## Comandos
+
+| Comando | O que faz |
+|---|---|
+| `!call` | Entra na call de quem chamou. Se a pessoa não estiver em call, entra no canal de voz **ZGY HUB** |
+| `!falar <texto>` | Fala o texto na call, em português (máx. 200 letras) |
+| `!tocar <nome ou link>` | Toca música do YouTube |
+| `!parar` | Para o que estiver tocando/falando |
+| `!saircall` | Sai da call |
+| `!ajuda-voz` | Lista os comandos |
+
+Qualquer membro pode usar, mas tem uma espera de 10 segundos entre
+`!falar`/`!tocar` da mesma pessoa pra ninguém floodar a call.
+Tu (dono) não tem essa espera.
+
+## Segurança — lê isso aqui 🔒
+
+- **Token é senha.** Quem pega o token controla o bot. Nunca manda no chat,
+  no WhatsApp, em print, pra ninguém. Nem pra mim.
+- O token fica **só** na aba Variables do Railway (ou no teu PC). Se um dia
+  vazar, volta no Developer Portal e aperta **Reset Token** — o antigo morre na hora.
+- Esse bot **não apaga mensagens** e não é administrador. Mesmo se alguém
+  pegar o token dele, o estrago máximo é bagunçar a call — teu servidor e
+  teus canais continuam seguros.
+- Não dá permissão de Administrador pra ele "pra facilitar". Não precisa.
+
+## Deu problema?
+
+- **Bot online mas não responde comando:** confere se o **Message Content
+  Intent** ficou ligado (Passo 1.5) e reinicia o serviço no Railway.
+- **Ele entra na call mas fica mudo:** confere se o cargo dele tem permissão
+  de **Falar** no canal de voz, e se o ffmpeg instalou (logs do Railway).
+- **`!tocar` falha:** o YouTube muda as regras de vez em quando; tenta outro
+  link/nome. O `!falar` e o `!call` funcionam independente disso.
+- **Erro de token nos logs:** a variável `DISCORD_TOKEN` tá errada ou com
+  espaço. Cola de novo, só o token pelado.
