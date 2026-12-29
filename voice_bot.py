@@ -17,11 +17,11 @@ Spotify: o Spotify não libera o áudio pra bot tocar direto (DRM). Então,
 quando mandam link do Spotify, o bot descobre o nome/artista pelo oEmbed
 público do Spotify e toca a faixa correspondente.
 
-Música resiliente, sem cookie de ninguém: tenta o YouTube com vários
-player_client do yt-dlp (android_vr, android, ios, tv, web_safari) e, se
-o YouTube barrar (ex.: "sign in to confirm you're not a bot" em IP de
-hospedagem), cai pra busca no SoundCloud. Erro cru nunca vai pro chat:
-só mensagem amigável; o detalhe fica no log do servidor.
+Música resiliente, sem cookie de ninguém e SEM loop infinito: tenta o
+YouTube uma vez (player_client android_vr, o que passa no bloqueio) e, se
+barrar, cai direto pra busca no SoundCloud. Timeouts duros em tudo
+(socket 8s, busca total 45s) e resposta "Procurando..." na hora. Erro cru
+nunca vai pro chat: só mensagem amigável; o detalhe fica no log.
 
 Variáveis de ambiente:
     DISCORD_TOKEN   token do bot (obrigatório). Nunca cole no código!
@@ -117,7 +117,7 @@ async def ensure_voice(guild, author, send):
         return None
 
     try:
-        return await channel.connect()
+        return await channel.connect(timeout=15.0)
     except discord.ClientException:
         return guild.voice_client
     except Exception as e:
@@ -261,7 +261,11 @@ async def conversar_reply(pergunta, nome):
 # ---------------------------------------------------------------------------
 # Música: extração resiliente (YouTube multi-cliente -> SoundCloud)
 # ---------------------------------------------------------------------------
-YOUTUBE_PLAYER_CLIENTS = ["android_vr", "android", "ios", "tv", "web_safari"]
+# Só android_vr: é o cliente que passa no bloqueio "sign in to confirm
+# you're not a bot". Tentar 5 clientes em série no IP do Railway levava
+# minutos (cada um faz várias requisições) = "loop infinito carregando".
+YOUTUBE_PLAYER_CLIENTS = ["android_vr"]
+SEARCH_TIMEOUT = 45  # teto total da busca, em segundos
 YOUTUBE_URL_RE = re.compile(
     r"(?:youtube\.com/(?:watch\?[^ ]*v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{6,})"
 )
@@ -276,8 +280,9 @@ def _ydl_extract(query, player_client=None):
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 12,
-        "retries": 0,
+        "socket_timeout": 8,
+        "retries": 1,
+        "fragment_retries": 1,
         "extractor_retries": 0,
         "ignoreerrors": True,  # pula resultado quebrado/DRM em busca com vários
     }
@@ -319,6 +324,9 @@ def extract_track(busca):
     busca no SoundCloud (scsearch5, pulando faixa DRM/quebrada). Erros vão
     só pro log do servidor, nunca pro chat.
     """
+    t0 = time.monotonic()
+    deadline = t0 + SEARCH_TIMEOUT
+    print(f"[tocar] buscando {busca!r}", flush=True)
     is_url = busca.startswith("http://") or busca.startswith("https://")
     yt_match = YOUTUBE_URL_RE.search(busca)
     is_youtube = bool(yt_match) or "youtube.com" in busca or "youtu.be" in busca
@@ -327,15 +335,18 @@ def extract_track(busca):
     if is_youtube or not is_url:
         query = busca if is_url else f"ytsearch1:{busca}"
         for client in YOUTUBE_PLAYER_CLIENTS:
+            if time.monotonic() > deadline:
+                print("[tocar] estourou o teto de tempo antes do YouTube", flush=True)
+                return None
             try:
                 info = _ydl_extract(query, player_client=client)
             except Exception as e:
                 print(f"[tocar] YouTube client={client} falhou: {e}", flush=True)
                 continue
             if info:
-                print(f"[tocar] YouTube client={client} OK: {info.get('title')}", flush=True)
+                print(f"[tocar] YouTube client={client} OK em {time.monotonic()-t0:.1f}s: {info.get('title')}", flush=True)
                 return info["url"], info.get("title", "música"), "YouTube"
-            print(f"[tocar] YouTube client={client} sem resultado pra: {busca!r}", flush=True)
+            print(f"[tocar] YouTube client={client} sem resultado em {time.monotonic()-t0:.1f}s pra: {busca!r}", flush=True)
     elif is_url:
         # Link de outro site: tenta direto uma vez.
         try:
@@ -352,15 +363,16 @@ def extract_track(busca):
             nome = _youtube_title(yt_match.group(1))
         except Exception as e:
             print(f"[tocar] oEmbed do YouTube falhou: {e}", flush=True)
-    if nome:
+    if nome and time.monotonic() < deadline:
         try:
-            info = _ydl_extract(f"scsearch5:{nome}")
+            info = _ydl_extract(f"scsearch3:{nome}")
         except Exception as e:
             print(f"[tocar] SoundCloud falhou: {e}", flush=True)
             info = None
         if info:
-            print(f"[tocar] SoundCloud OK: {info.get('title')}", flush=True)
+            print(f"[tocar] SoundCloud OK em {time.monotonic()-t0:.1f}s: {info.get('title')}", flush=True)
             return info["url"], info.get("title", "música"), "SoundCloud"
+    print(f"[tocar] nada tocável em {time.monotonic()-t0:.1f}s pra: {busca!r}", flush=True)
     return None
 
 
@@ -412,6 +424,7 @@ async def do_tocar(guild, author, send, busca):
     if on_cooldown(author.id):
         await send(f"Calma aí! Espera uns {COOLDOWN_SECONDS} segundinhos entre um comando e outro.")
         return
+    await send("🔎 Procurando...")
     voice_client = await ensure_voice(guild, author, send)
     if not voice_client:
         return
@@ -420,7 +433,10 @@ async def do_tocar(guild, author, send, busca):
         return
 
     # Link do Spotify? Descobre o nome e toca a faixa correspondente.
-    spotify = await resolve_spotify(busca)
+    try:
+        spotify = await asyncio.wait_for(resolve_spotify(busca), timeout=15)
+    except Exception:
+        spotify = None
     spotify_titulo = None
     if spotify:
         tipo, spotify_titulo = spotify
@@ -432,12 +448,15 @@ async def do_tocar(guild, author, send, busca):
             await send(f"🎧 Do Spotify: **{spotify_titulo}** ({tipo}). "
                        "Vou tocar a faixa correspondente que eu achar; playlist inteira eu não enfileiro ainda.")
         else:
-            await send(f"🎧 Do Spotify: **{spotify_titulo}**. Procurando pra tocar...")
+            await send(f"🎧 Do Spotify: **{spotify_titulo}**. 🔎 Procurando pra tocar...")
 
-    if not spotify:
-        await send("Procurando a música, peraí...")
     try:
-        resultado = await asyncio.to_thread(extract_track, busca)
+        resultado = await asyncio.wait_for(
+            asyncio.to_thread(extract_track, busca), timeout=SEARCH_TIMEOUT + 5
+        )
+    except asyncio.TimeoutError:
+        print(f"[tocar] busca estourou {SEARCH_TIMEOUT + 5}s pra {busca!r}", flush=True)
+        resultado = None
     except Exception as e:
         print(f"[tocar] erro inesperado buscando {busca!r}: {e}", flush=True)
         resultado = None
@@ -452,7 +471,12 @@ async def do_tocar(guild, author, send, busca):
         "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
         "options": "-vn",
     }
-    voice_client.play(discord.FFmpegPCMAudio(stream_url, **ffmpeg_opts))
+    try:
+        voice_client.play(discord.FFmpegPCMAudio(stream_url, **ffmpeg_opts))
+    except Exception as e:
+        print(f"[tocar] falha ao tocar (ffmpeg?): {e}", flush=True)
+        await send("Achei a música, mas não consegui tocar ela na call 😅 Tenta de novo.")
+        return
     if spotify_titulo:
         await send(f"Tocando agora: **{spotify_titulo}** 🎵 (via {fonte}: {title})")
     else:
@@ -567,40 +591,72 @@ def _slash_send(interaction):
     return send
 
 
+def _slash_edit_send(interaction):
+    """Primeira mensagem vira a resposta; as seguintes editam ela.
+
+    Assim o "🔎 Procurando..." aparece na hora e depois vira
+    "Tocando agora" ou o erro amigável, sem ficar só no "carregando".
+    """
+    state = {"msg": None}
+
+    async def send(msg):
+        if state["msg"] is None:
+            if interaction.response.is_done():
+                state["msg"] = await interaction.followup.send(msg, wait=True)
+            else:
+                await interaction.response.send_message(msg)
+                state["msg"] = await interaction.original_response()
+        else:
+            await state["msg"].edit(content=msg)
+    return send
+
+
+async def _slash_guard(interaction, coro):
+    """Toda interação slash sempre recebe resposta final, mesmo em exceção."""
+    try:
+        await coro
+    except Exception as e:
+        print(f"[slash] erro em /{interaction.command.name if interaction.command else '?'}: {e}", flush=True)
+        try:
+            await _slash_send(interaction)("Eita, deu um erro aqui 😅 Tenta de novo.")
+        except Exception:
+            pass
+
+
 @bot.tree.command(name="call", description="Entra na tua call (ou no canal ZGY HUB)", guild=GUILD)
 async def call_slash(interaction: discord.Interaction):
-    await do_call(interaction.guild, interaction.user, _slash_send(interaction))
+    await _slash_guard(interaction, do_call(interaction.guild, interaction.user, _slash_send(interaction)))
 
 
 @bot.tree.command(name="saircall", description="Sai da call", guild=GUILD)
 async def saircall_slash(interaction: discord.Interaction):
-    await do_saircall(interaction.guild, _slash_send(interaction))
+    await _slash_guard(interaction, do_saircall(interaction.guild, _slash_send(interaction)))
 
 
 @bot.tree.command(name="falar", description="Fala um texto na call, em português", guild=GUILD)
 @app_commands.describe(texto="O que eu devo falar na call")
 async def falar_slash(interaction: discord.Interaction, texto: str):
     await interaction.response.defer()
-    await do_falar(interaction.guild, interaction.user, _slash_send(interaction), texto)
+    await _slash_guard(interaction, do_falar(interaction.guild, interaction.user, _slash_send(interaction), texto))
 
 
 @bot.tree.command(name="tocar", description="Toca música: nome, link do YouTube ou link do Spotify", guild=GUILD)
 @app_commands.describe(busca="Nome da música, link do YouTube ou link do Spotify")
 async def tocar_slash(interaction: discord.Interaction, busca: str):
     await interaction.response.defer()
-    await do_tocar(interaction.guild, interaction.user, _slash_send(interaction), busca)
+    await _slash_guard(interaction, do_tocar(interaction.guild, interaction.user, _slash_edit_send(interaction), busca))
 
 
 @bot.tree.command(name="conversar", description="Conversa com o My Brother (responde no texto e na call)", guild=GUILD)
 @app_commands.describe(texto="O que tu quer falar comigo")
 async def conversar_slash(interaction: discord.Interaction, texto: str):
     await interaction.response.defer()
-    await do_conversar(interaction.guild, interaction.user, _slash_send(interaction), texto)
+    await _slash_guard(interaction, do_conversar(interaction.guild, interaction.user, _slash_send(interaction), texto))
 
 
 @bot.tree.command(name="parar", description="Para o que estiver tocando/falando", guild=GUILD)
 async def parar_slash(interaction: discord.Interaction):
-    await do_parar(interaction.guild, _slash_send(interaction))
+    await _slash_guard(interaction, do_parar(interaction.guild, _slash_send(interaction)))
 
 
 @bot.tree.command(name="ajuda-voz", description="Lista os comandos de voz", guild=GUILD)
