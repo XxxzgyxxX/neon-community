@@ -99,6 +99,7 @@ if voice_recv is not None:
 GUILD_ID = 1557609252749705236          # ZGY HUB - COMMUNITY
 VOICE_CHANNEL_ID = 1557966045774352414  # canal de voz ZGY HUB
 OWNER_ID = 1493316170437099551          # ZGY (snyc.lua)
+TRUSTED_BOT_ID = 1585327735155331215    # bot principal ZGY HUB (testes do Muse)
 SCRIPT_CHANNEL_ID = 1560106096012558356  # canal de scripts do servidor
 
 MAX_FALAR_CHARS = 200        # tamanho máximo do texto do falar
@@ -118,6 +119,15 @@ intents.voice_states = True      # pra saber em qual call a pessoa está
 
 
 class ZgyVozBot(commands.Bot):
+    async def process_commands(self, message):
+        # Bots são ignorados, EXCETO o bot principal ZGY HUB: é ele que o
+        # Muse usa pra testar (!call/!tocar/!falar) postando no chat.
+        # O /automatico continua só do dono humano (checagem no do_automatico).
+        if message.author.bot and message.author.id != TRUSTED_BOT_ID:
+            return
+        ctx = await self.get_context(message)
+        await self.invoke(ctx)
+
     async def setup_hook(self):
         # Sincroniza os slash commands só nesta guild (aparece na hora,
         # sem esperar a sincronização global do Discord).
