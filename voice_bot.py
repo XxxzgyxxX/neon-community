@@ -10,6 +10,8 @@ Comandos (barra / e prefixo ! funcionam igual):
     /falar  !falar <texto>    fala o texto na call (português)
     /tocar  !tocar <busca>    toca música: nome, link do YouTube ou link do Spotify
     /conversar  !conversar <texto>  conversa com o My Brother (texto + voz na call)
+    /automatico !automatico   liga/desliga a escuta automática (só o ZGY):
+                              ouve quem fala na call e responde sozinho
     /parar  !parar            para o que estiver tocando/falando
     /ajuda-voz  !ajuda-voz    lista os comandos
 
@@ -31,6 +33,10 @@ Variáveis de ambiente:
 """
 
 import asyncio
+import io
+import threading
+import uuid
+import wave
 import ctypes.util
 import glob
 import json
@@ -49,6 +55,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+try:
+    from discord.ext import voice_recv
+except Exception:  # sem a lib, o resto do bot funciona; só o /automatico não
+    voice_recv = None
+
 # ---------------------------------------------------------------------------
 # Configuração da ZGY HUB
 # ---------------------------------------------------------------------------
@@ -61,6 +72,10 @@ MAX_FALAR_CHARS = 200        # tamanho máximo do texto do falar
 MAX_CONVERSAR_CHARS = 300    # tamanho máximo da pergunta do conversar
 COOLDOWN_SECONDS = 10        # espera entre falar/tocar da mesma pessoa
 CONVERSAR_COOLDOWN = 15      # espera entre conversar da mesma pessoa
+AUTO_COOLDOWN = 18           # espera mínima entre respostas automáticas
+AUTO_SILENCE = 1.0           # segundos de silêncio pra fechar uma fala
+AUTO_MIN_SECONDS = 1.0       # ignora fala mais curta que isso
+AUTO_MAX_SECONDS = 15        # teto de duração de uma fala (custo!)
 
 GUILD = discord.Object(id=GUILD_ID)
 
@@ -229,7 +244,10 @@ async def ensure_voice(guild, author, send):
         return None
 
     try:
-        vc = await channel.connect(timeout=15.0, self_mute=False)
+        kwargs = {"timeout": 15.0, "self_mute": False}
+        if voice_recv is not None:
+            kwargs["cls"] = voice_recv.VoiceRecvClient
+        vc = await channel.connect(**kwargs)
         print(f'[call] entrei em {channel.name} self_mute={vc.is_connected()}', flush=True)
         return vc
     except discord.ClientException:
@@ -238,6 +256,11 @@ async def ensure_voice(guild, author, send):
         print(f"[call] não consegui entrar na call: {e}", flush=True)
         await send("Não consegui entrar na call 😅 Confere se tenho permissão de Conectar e Falar.")
         return None
+
+
+def _stop_playing(voice_client):
+    stop = getattr(voice_client, "stop_playing", None) or voice_client.stop
+    stop()
 
 
 async def speak(voice_client, texto):
@@ -259,7 +282,7 @@ async def speak(voice_client, texto):
 
     try:
         if voice_client.is_playing():
-            voice_client.stop()
+            _stop_playing(voice_client)
         _play_with_log(voice_client, "falar", tmp.name, cleanup=cleanup)
     except Exception as e:
         print(f"[falar] falha ao tocar: {type(e).__name__}: {e}", flush=True)
@@ -508,6 +531,8 @@ async def do_call(guild, author, send):
 
 
 async def do_saircall(guild, send):
+    if _auto["enabled"]:
+        _auto_disable()
     voice_client = guild.voice_client
     if voice_client and voice_client.is_connected():
         await voice_client.disconnect()
@@ -594,7 +619,7 @@ async def do_tocar(guild, author, send, busca):
             if not voice_client:
                 return
         if voice_client.is_playing():
-            voice_client.stop()
+            _stop_playing(voice_client)
             await asyncio.sleep(0.5)
         _play_with_log(
             voice_client, "tocar", stream_url,
@@ -635,10 +660,200 @@ async def do_conversar(guild, author, send, texto):
         await speak(voice_client, resposta[:MAX_FALAR_CHARS])
 
 
+# ---------------------------------------------------------------------------
+# Automático: ouve a call, transcreve e responde sozinho (só o ZGY liga)
+# ---------------------------------------------------------------------------
+# Padrão DESLIGADO. Sem salve ao entrar e sem frase periódica: só responde
+# quando alguém fala de verdade. Não responde enquanto toca música/fala
+# (pra não se ouvir nem atropelar a música).
+_auto = {
+    "enabled": False,
+    "text_channel": None,
+    "buffers": {},       # user_id -> {"pcm": bytearray, "last": ts, "name": str}
+    "lock": threading.Lock(),
+    "last_reply": 0.0,
+    "processing": False,
+    "task": None,
+}
+PCM_BYTES_PER_SECOND = 48000 * 2 * 2  # 48kHz, estéreo, 16-bit
+
+
+def _auto_on_audio(user, data):
+    """Callback do sink (roda em thread da lib): só acumula PCM."""
+    if not _auto["enabled"] or user is None or getattr(user, "bot", False):
+        return
+    guild = bot.get_guild(GUILD_ID)
+    vc = guild.voice_client if guild else None
+    if vc is None or vc.is_playing():
+        return  # música/voz tocando: ignora (não se ouve, não interrompe)
+    pcm = getattr(data, "pcm", None)
+    if not pcm:
+        return
+    now = time.monotonic()
+    with _auto["lock"]:
+        buf = _auto["buffers"].setdefault(
+            user.id, {"pcm": bytearray(), "last": now, "name": user.display_name})
+        if len(buf["pcm"]) < AUTO_MAX_SECONDS * PCM_BYTES_PER_SECOND:
+            buf["pcm"] += pcm
+        buf["last"] = now
+        buf["name"] = user.display_name
+
+
+def _pcm_to_wav(pcm):
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(bytes(pcm))
+    return out.getvalue()
+
+
+def _transcribe(wav_bytes):
+    """Transcreve via OpenAI (modelo barato, português). Retorna texto."""
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    model = os.environ.get("OPENAI_TRANSCRIBE_MODEL", "").strip() or "gpt-4o-mini-transcribe"
+    boundary = uuid.uuid4().hex
+    parts = []
+    for name, value in (("model", model), ("language", "pt")):
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; "
+                     f'name="{name}"\r\n\r\n{value}\r\n'.encode())
+    parts.append(f"--{boundary}\r\nContent-Disposition: form-data; "
+                 'name="file"; filename="fala.wav"\r\n'
+                 "Content-Type: audio/wav\r\n\r\n".encode())
+    parts.append(wav_bytes)
+    parts.append(f"\r\n--{boundary}--\r\n".encode())
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/audio/transcriptions",
+        data=b"".join(parts),
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Authorization": f"Bearer {api_key}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return (data.get("text") or "").strip()
+
+
+async def _auto_process(name, pcm):
+    guild = bot.get_guild(GUILD_ID)
+    vc = guild.voice_client if guild else None
+    channel = _auto["text_channel"]
+    try:
+        texto = await asyncio.to_thread(_transcribe, _pcm_to_wav(pcm))
+    except Exception as e:
+        print(f"[automatico] transcrição falhou: {e}", flush=True)
+        return
+    if len(texto) < 3:
+        return
+    print(f"[automatico] {name}: {texto!r}", flush=True)
+    resposta, _usou_ia = await conversar_reply(texto[:MAX_CONVERSAR_CHARS], name)
+    _auto["last_reply"] = time.monotonic()
+    if channel is not None:
+        try:
+            await channel.send(f"🎙️ **{name}** falou: “{texto[:300]}”\n💬 {resposta}")
+        except Exception as e:
+            print(f"[automatico] não postei no chat: {e}", flush=True)
+    if vc is not None and vc.is_connected() and not vc.is_playing():
+        await speak(vc, resposta[:MAX_FALAR_CHARS])
+
+
+async def _auto_checker():
+    """Fecha falas após ~1s de silêncio e processa uma por vez."""
+    while _auto["enabled"]:
+        await asyncio.sleep(0.3)
+        if _auto["processing"]:
+            continue
+        now = time.monotonic()
+        ready = None
+        with _auto["lock"]:
+            for uid, buf in list(_auto["buffers"].items()):
+                dur = len(buf["pcm"]) / PCM_BYTES_PER_SECOND
+                if now - buf["last"] >= AUTO_SILENCE or dur >= AUTO_MAX_SECONDS:
+                    del _auto["buffers"][uid]
+                    if dur >= AUTO_MIN_SECONDS and ready is None:
+                        ready = (buf["name"], bytes(buf["pcm"]))
+        if ready is None:
+            continue
+        if now - _auto["last_reply"] < AUTO_COOLDOWN:
+            continue  # anti-spam/custo: descarta fala no cooldown
+        guild = bot.get_guild(GUILD_ID)
+        vc = guild.voice_client if guild else None
+        if vc is None or vc.is_playing():
+            continue
+        _auto["processing"] = True
+        try:
+            await _auto_process(*ready)
+        finally:
+            _auto["processing"] = False
+
+
+def _auto_disable():
+    _auto["enabled"] = False
+    with _auto["lock"]:
+        _auto["buffers"].clear()
+    task = _auto["task"]
+    if task is not None and not task.done():
+        task.cancel()
+    _auto["task"] = None
+    guild = bot.get_guild(GUILD_ID)
+    vc = guild.voice_client if guild else None
+    if vc is not None and hasattr(vc, "stop_listening"):
+        try:
+            vc.stop_listening()
+        except Exception:
+            pass
+
+
+async def do_automatico(guild, author, send, text_channel):
+    if author.id != OWNER_ID:
+        await send("Só o ZGY liga/desliga o modo automático, parceiro. 😎")
+        return
+    if _auto["enabled"]:
+        _auto_disable()
+        await send("🔇 Modo automático **desligado**. Parei de ouvir a call.")
+        return
+    if voice_recv is None:
+        await send("A biblioteca de escuta não carregou no servidor 😅 "
+                   "Confere o log do Railway.")
+        return
+    if not os.environ.get("OPENAI_API_KEY", "").strip():
+        await send("Sem a variável `OPENAI_API_KEY` no Railway eu não consigo "
+                   "transcrever a fala, então nem ligo o automático.")
+        return
+    vc = await ensure_voice(guild, author, send)
+    if not vc:
+        return
+    if not isinstance(vc, voice_recv.VoiceRecvClient):
+        # Já estava na call com cliente comum: reconecta com o que escuta.
+        channel = vc.channel
+        await vc.disconnect()
+        await asyncio.sleep(1)
+        vc = await channel.connect(timeout=15.0, self_mute=False,
+                                   cls=voice_recv.VoiceRecvClient)
+    _auto["enabled"] = True
+    _auto["text_channel"] = text_channel
+    _auto["last_reply"] = 0.0
+    try:
+        vc.listen(voice_recv.BasicSink(_auto_on_audio))
+    except Exception as e:
+        _auto["enabled"] = False
+        print(f"[automatico] listen falhou: {e}", flush=True)
+        await send("Não consegui começar a ouvir a call 😅 Tenta `/saircall` e liga de novo.")
+        return
+    _auto["task"] = asyncio.create_task(_auto_checker())
+    print("[automatico] escuta LIGADA", flush=True)
+    await send("🎙️ **Modo automático ligado!** Tô ouvindo a call: quando alguém "
+               "falar, eu transcrevo e respondo aqui e na voz. "
+               "Pra desligar, o ZGY manda `/automatico` de novo.")
+
+
+
 async def do_parar(guild, send):
     voice_client = guild.voice_client
     if voice_client and voice_client.is_playing():
-        voice_client.stop()
+        _stop_playing(voice_client)
         await send("Parei!")
     else:
         await send("Não tá tocando nada agora.")
@@ -650,6 +865,7 @@ AJUDA_TEXTO = (
     "`/falar <texto>` — falo o texto na call\n"
     "`/tocar <nome ou link>` — toco música (nome, YouTube ou link do Spotify)\n"
     "`/conversar <texto>` — converso contigo e falo a resposta na call\n"
+    "`/automatico` — (só ZGY) ligo/desligo a escuta: ouço a call e respondo sozinho\n"
     "`/parar` — paro o que estiver tocando\n"
     "`/saircall` — saio da call"
 )
@@ -696,6 +912,12 @@ async def tocar_cmd(ctx, *, busca: str = ""):
 async def conversar_cmd(ctx, *, texto: str = ""):
     if _ok(ctx.guild):
         await do_conversar(ctx.guild, ctx.author, ctx.send, texto)
+
+
+@bot.command(name="automatico")
+async def automatico_cmd(ctx):
+    if _ok(ctx.guild):
+        await do_automatico(ctx.guild, ctx.author, ctx.send, ctx.channel)
 
 
 @bot.command(name="parar")
@@ -783,6 +1005,13 @@ async def tocar_slash(interaction: discord.Interaction, busca: str):
 async def conversar_slash(interaction: discord.Interaction, texto: str):
     await interaction.response.defer()
     await _slash_guard(interaction, do_conversar(interaction.guild, interaction.user, _slash_send(interaction), texto))
+
+
+@bot.tree.command(name="automatico", description="(Só ZGY) Liga/desliga a escuta automática da call", guild=GUILD)
+async def automatico_slash(interaction: discord.Interaction):
+    await interaction.response.defer()
+    await _slash_guard(interaction, do_automatico(
+        interaction.guild, interaction.user, _slash_send(interaction), interaction.channel))
 
 
 @bot.tree.command(name="parar", description="Para o que estiver tocando/falando", guild=GUILD)

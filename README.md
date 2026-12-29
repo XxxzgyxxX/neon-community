@@ -94,6 +94,7 @@ fácil: digita `/` no chat e o Discord mostra a lista.
 | `/falar <texto>` | Fala o texto na call, em português (máx. 200 letras) |
 | `/tocar <nome ou link>` | Toca música: nome, link do YouTube **ou link do Spotify** |
 | `/conversar <texto>` | Conversa com o My Brother: responde no texto e fala na call |
+| `/automatico` | **Só o ZGY:** liga/desliga a escuta automática da call (ver abaixo) |
 | `/parar` | Para o que estiver tocando/falando |
 | `/saircall` | Sai da call |
 | `/ajuda-voz` | Lista os comandos |
@@ -127,6 +128,27 @@ no Railway (**Variables → New Variable**):
 Opcional: `OPENAI_MODEL` pra trocar o modelo (padrão `gpt-4o-mini`,
 baratinho). **Sem a chave**, o `/conversar` responde com frases prontas e
 avisa no texto que falta a chave — não quebra nada.
+
+### 🎙️ Modo automático (ele ouve e responde sozinho)
+
+Com `/automatico` (ou `!automatico`) o ZGY liga a escuta: o bot passa a
+**ouvir quem fala na call**, transcreve a fala, posta a transcrição e a
+resposta no chat de texto e **fala a resposta na call**, tudo sozinho.
+Mandando `/automatico` de novo, desliga. Detalhes:
+
+- **Só o ZGY** liga/desliga, e o padrão é **desligado** (não fica ouvindo
+  escondido: ao ligar, ele avisa no chat que está ouvindo).
+- Ele **não** dá salve ao entrar nem solta frase periódica: só responde
+  quando alguém fala de verdade (fala de 1s a 15s, com ~1s de silêncio no fim).
+- Enquanto toca música ou ele mesmo fala, ele **ignora** a escuta (não se
+  ouve nem interrompe a música). Espera ~18s entre uma resposta e outra.
+- Precisa da variável `OPENAI_API_KEY` (a mesma do `/conversar`). Sem ela,
+  o automático nem liga.
+- ⚠️ **Custa por uso:** cada fala respondida gasta transcrição + resposta na
+  OpenAI (modelos baratinhos, centavos por conversa, mas soma se deixar
+  ligado o dia todo com a call cheia). Desliga quando não for usar.
+- Opcional: `OPENAI_TRANSCRIBE_MODEL` troca o modelo de transcrição
+  (padrão `gpt-4o-mini-transcribe`).
 
 ## Segurança — lê isso aqui 🔒
 

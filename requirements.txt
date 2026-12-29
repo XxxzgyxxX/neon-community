@@ -2,3 +2,4 @@ discord.py[voice]>=2.3,<3
 gTTS>=2.5
 yt-dlp>=2024.0
 PyNaCl>=1.5
+discord-ext-voice-recv==0.5.2a179
