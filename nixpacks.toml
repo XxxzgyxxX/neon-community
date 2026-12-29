@@ -1,6 +1,6 @@
 # Railway/Nixpacks: instala o ffmpeg (necessário pra voz) junto do Python.
 [phases.setup]
-nixPkgs = ["python312", "ffmpeg"]
+nixPkgs = ["python312", "ffmpeg", "libopus"]
 
 [phases.install]
 cmds = ["python -m venv /opt/venv && . /opt/venv/bin/activate && pip install -r requirements.txt"]

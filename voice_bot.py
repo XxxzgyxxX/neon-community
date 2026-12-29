@@ -35,6 +35,7 @@ import json
 import os
 import random
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -78,6 +79,25 @@ class ZgyVozBot(commands.Bot):
 
 
 bot = ZgyVozBot(command_prefix="!", intents=intents, help_command=None)
+
+# FFmpegOpusAudio (ffmpeg codifica opus) em vez de FFmpegPCMAudio, que exige
+# libopus carregável pelo discord.py — no Railway/Nix a libopus não fica num
+# caminho que o ctypes acha, e o play() morria com OpusNotLoaded.
+FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
+
+
+def _log_audio_env():
+    print(f"[audio] ffmpeg={FFMPEG} existe={shutil.which('ffmpeg') is not None}", flush=True)
+    if not discord.opus.is_loaded():
+        for name in ("libopus.so.0", "libopus.so", "opus"):
+            try:
+                discord.opus.load_opus(name)
+                break
+            except Exception:
+                continue
+    print(f"[audio] opus carregado={discord.opus.is_loaded()} "
+          "(não precisa estar: quem codifica é o ffmpeg)", flush=True)
+
 
 _last_use = {}        # user_id -> timestamp do último falar/tocar
 _last_conversar = {}  # user_id -> timestamp do último conversar
@@ -143,7 +163,20 @@ async def speak(voice_client, texto):
         except OSError:
             pass
 
-    voice_client.play(discord.FFmpegPCMAudio(tmp.name), after=cleanup)
+    def _after(error):
+        if error:
+            print(f"[falar] erro na reprodução: {type(error).__name__}: {error}", flush=True)
+        cleanup(error)
+
+    try:
+        if voice_client.is_playing():
+            voice_client.stop()
+        voice_client.play(
+            discord.FFmpegOpusAudio(tmp.name, executable=FFMPEG), after=_after)
+    except Exception as e:
+        print(f"[falar] falha ao tocar: {type(e).__name__}: {e}", flush=True)
+        cleanup(e)
+        return False
     return True
 
 
@@ -468,13 +501,33 @@ async def do_tocar(guild, author, send, busca):
     stream_url, title, fonte = resultado
 
     ffmpeg_opts = {
-        "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+        "executable": FFMPEG,
+        "before_options": "-nostdin -reconnect 1 -reconnect_streamed 1 "
+                          "-reconnect_delay_max 5",
         "options": "-vn",
     }
+
+    def _after(error):
+        if error:
+            print(f"[tocar] erro durante a reprodução: "
+                  f"{type(error).__name__}: {error}", flush=True)
+        else:
+            print("[tocar] reprodução terminou", flush=True)
+
     try:
-        voice_client.play(discord.FFmpegPCMAudio(stream_url, **ffmpeg_opts))
+        if not voice_client.is_connected():
+            voice_client = await ensure_voice(guild, author, send)
+            if not voice_client:
+                return
+        if voice_client.is_playing():
+            voice_client.stop()
+            await asyncio.sleep(0.5)
+        source = discord.FFmpegOpusAudio(stream_url, **ffmpeg_opts)
+        voice_client.play(source, after=_after)
+        print(f"[tocar] play() ok via {fonte}: {title}", flush=True)
     except Exception as e:
-        print(f"[tocar] falha ao tocar (ffmpeg?): {e}", flush=True)
+        print(f"[tocar] falha ao tocar: {type(e).__name__}: {e}", flush=True)
+        _log_audio_env()
         await send("Achei a música, mas não consegui tocar ela na call 😅 Tenta de novo.")
         return
     if spotify_titulo:
@@ -535,6 +588,7 @@ def _ok(guild):
 @bot.event
 async def on_ready():
     print(f"ZGY VOZ online como {bot.user} (id {bot.user.id})", flush=True)
+    _log_audio_env()
 
 
 @bot.command(name="call")
