@@ -150,6 +150,20 @@ Mandando `/automatico` de novo, desliga. Detalhes:
 - Opcional: `OPENAI_TRANSCRIBE_MODEL` troca o modelo de transcrição
   (padrão `gpt-4o-mini-transcribe`).
 
+### 🗣️ Voz do bot (estilo anime)
+
+Com a `OPENAI_API_KEY` no Railway, o bot fala com o **TTS da OpenAI**
+(modelo `gpt-4o-mini-tts`, voz `shimmer`) instruído a soar como uma
+personagem de anime japonês — voz feminina jovem, aguda, fofinha e sapeca —
+falando português brasileiro em ritmo ágil. Vale pro `/falar`, pro
+`/conversar` e pras respostas do modo automático.
+
+⚠️ É uma **aproximação** desse estilo, não a voz idêntica de nenhuma pessoa
+ou assistente específico. Sem a chave (ou se a OpenAI falhar), ele volta
+sozinho pra voz gratuita do Google (gTTS). Cada fala com TTS da OpenAI
+custa por uso (centavinhos). Opcional: `OPENAI_TTS_VOICE` troca a voz base
+(ex.: `nova`, `coral`) e `OPENAI_TTS_MODEL` troca o modelo.
+
 ## Segurança — lê isso aqui 🔒
 
 - **Token é senha.** Quem pega o token controla o bot. Nunca manda no chat,

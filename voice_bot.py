@@ -30,6 +30,8 @@ Variáveis de ambiente:
     OPENAI_API_KEY  chave da OpenAI pro /conversar pensar de verdade (opcional;
                     sem ela, responde com frases prontas)
     OPENAI_MODEL    modelo da OpenAI (opcional, padrão gpt-4o-mini)
+    OPENAI_TTS_VOICE  voz do TTS da OpenAI (opcional, padrão shimmer)
+    OPENAI_TTS_MODEL  modelo do TTS (opcional, padrão gpt-4o-mini-tts)
 """
 
 import asyncio
@@ -263,16 +265,61 @@ def _stop_playing(voice_client):
     stop()
 
 
-async def speak(voice_client, texto):
-    """Fala o texto na call via gTTS. Retorna True se conseguiu tocar."""
-    try:
-        from gtts import gTTS
+TTS_INSTRUCTIONS = (
+    "Fale em português brasileiro com voz feminina jovem, aguda, fofinha e "
+    "sapeca, estilo personagem de anime japonês falando português. Ritmo "
+    "ágil e animado, frases com energia, sem soar robô."
+)
 
-        tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
-        tmp.close()
-        await asyncio.to_thread(lambda: gTTS(texto, lang="pt").save(tmp.name))
-    except Exception:
-        return False
+
+def _openai_tts(texto, path):
+    """Gera o áudio com o TTS da OpenAI (aproximação da voz de anime)."""
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    payload = json.dumps({
+        "model": os.environ.get("OPENAI_TTS_MODEL", "").strip() or "gpt-4o-mini-tts",
+        "voice": os.environ.get("OPENAI_TTS_VOICE", "").strip() or "shimmer",
+        "input": texto,
+        "instructions": TTS_INSTRUCTIONS,
+        "response_format": "mp3",
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/audio/speech",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        audio = resp.read()
+    if not audio:
+        raise RuntimeError("TTS da OpenAI retornou vazio")
+    with open(path, "wb") as f:
+        f.write(audio)
+
+
+async def speak(voice_client, texto):
+    """Fala o texto na call. TTS da OpenAI (voz anime) com fallback gTTS."""
+    tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
+    tmp.close()
+    gerou = False
+    if os.environ.get("OPENAI_API_KEY", "").strip():
+        try:
+            await asyncio.to_thread(_openai_tts, texto, tmp.name)
+            gerou = True
+        except Exception as e:
+            print(f"[falar] TTS OpenAI falhou ({e}), caindo pro gTTS", flush=True)
+    if not gerou:
+        try:
+            from gtts import gTTS
+
+            await asyncio.to_thread(lambda: gTTS(texto, lang="pt").save(tmp.name))
+        except Exception:
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+            return False
 
     def cleanup():
         try:
