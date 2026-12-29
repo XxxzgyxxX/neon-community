@@ -27,8 +27,12 @@ Segue os passos na ordem. Dá pra fazer quase tudo pelo celular.
 Monta este link trocando `SEU_APPLICATION_ID` pelo número que tu copiou:
 
 ```
-https://discord.com/oauth2/authorize?client_id=SEU_APPLICATION_ID&scope=bot&permissions=36703232
+https://discord.com/oauth2/authorize?client_id=SEU_APPLICATION_ID&scope=bot+applications.commands&permissions=36703232
 ```
+
+> O `applications.commands` é o que libera os **comandos de barra** (`/call`,
+> `/tocar` etc.). Se o bot já estava no servidor sem esse scope, abre o link
+> de novo e readiciona por cima — não perde nada, só libera a barra.
 
 Abre o link, escolhe o servidor **ZGY HUB - COMMUNITY** e autoriza.
 
@@ -81,18 +85,43 @@ Fechou o programa = bot sai.
 
 ## Comandos
 
+Todos funcionam com **barra** (`/`) e com **`!`**, tanto faz. A barra é mais
+fácil: digita `/` no chat e o Discord mostra a lista.
+
 | Comando | O que faz |
 |---|---|
-| `!call` | Entra na call de quem chamou. Se a pessoa não estiver em call, entra no canal de voz **ZGY HUB** |
-| `!falar <texto>` | Fala o texto na call, em português (máx. 200 letras) |
-| `!tocar <nome ou link>` | Toca música do YouTube |
-| `!parar` | Para o que estiver tocando/falando |
-| `!saircall` | Sai da call |
-| `!ajuda-voz` | Lista os comandos |
+| `/call` | Entra na call de quem chamou. Se a pessoa não estiver em call, entra no canal de voz **ZGY HUB** |
+| `/falar <texto>` | Fala o texto na call, em português (máx. 200 letras) |
+| `/tocar <nome ou link>` | Toca música: nome, link do YouTube **ou link do Spotify** |
+| `/conversar <texto>` | Conversa com o My Brother: responde no texto e fala na call |
+| `/parar` | Para o que estiver tocando/falando |
+| `/saircall` | Sai da call |
+| `/ajuda-voz` | Lista os comandos |
 
 Qualquer membro pode usar, mas tem uma espera de 10 segundos entre
-`!falar`/`!tocar` da mesma pessoa pra ninguém floodar a call.
-Tu (dono) não tem essa espera.
+`/falar`/`/tocar` (e 15s no `/conversar`) da mesma pessoa pra ninguém
+floodar a call. Tu (dono) não tem essa espera.
+
+### 🎧 Música pelo Spotify — como funciona (papinho reto)
+
+O Spotify **não libera o áudio** pra bot tocar direto (é protegido, DRM).
+Então o bot faz assim: tu cola o link do Spotify (música, playlist ou
+álbum), ele descobre o **nome e o artista** pelo link público do Spotify e
+toca a **faixa correspondente pelo YouTube**. No chat ele mostra o nome que
+veio do Spotify. Playlist/álbum: por enquanto toca a faixa correspondente
+que ele achar, não enfileira a playlist inteira.
+
+### 💬 Conversar com IA
+
+Pra ele conversar de verdade (igual o My Brother), cria mais uma variável
+no Railway (**Variables → New Variable**):
+
+- Nome: `OPENAI_API_KEY`
+- Valor: tua chave da OpenAI (cola direto lá, nunca no chat)
+
+Opcional: `OPENAI_MODEL` pra trocar o modelo (padrão `gpt-4o-mini`,
+baratinho). **Sem a chave**, o `/conversar` responde com frases prontas e
+avisa no texto que falta a chave — não quebra nada.
 
 ## Segurança — lê isso aqui 🔒
 

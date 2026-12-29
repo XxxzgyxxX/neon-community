@@ -1,28 +1,42 @@
 #!/usr/bin/env python3
 """ZGY VOZ - segundo bot da ZGY HUB, só de voz.
 
-Entra na call, fala texto em português (TTS) e toca música do YouTube.
-Bot separado do bot de texto: este NÃO apaga mensagens e NÃO é administrador.
+Entra na call, fala texto em português (TTS), toca música e conversa
+como o My Brother (malandro leve, sem xingar a galera).
 
-Comandos:
-    !call            entra no canal de voz de quem chamou (ou no canal ZGY HUB)
-    !saircall        sai da call
-    !falar <texto>   fala o texto na call (português)
-    !tocar <busca>   toca música do YouTube (link ou nome da música)
-    !parar           para o que estiver tocando/falando
-    !ajuda-voz       lista os comandos
+Comandos (barra / e prefixo ! funcionam igual):
+    /call  !call              entra na call de quem chamou (ou canal ZGY HUB)
+    /saircall  !saircall      sai da call
+    /falar  !falar <texto>    fala o texto na call (português)
+    /tocar  !tocar <busca>    toca música: nome, link do YouTube ou link do Spotify
+    /conversar  !conversar <texto>  conversa com o My Brother (texto + voz na call)
+    /parar  !parar            para o que estiver tocando/falando
+    /ajuda-voz  !ajuda-voz    lista os comandos
 
-O token vem da variável de ambiente DISCORD_TOKEN. Nunca cole o token
-neste arquivo nem mande pra ninguém: token é senha.
+Spotify: o Spotify não libera o áudio pra bot tocar direto (DRM). Então,
+quando mandam link do Spotify, o bot descobre o nome/artista pelo oEmbed
+público do Spotify e toca a faixa correspondente pelo YouTube (yt-dlp).
+
+Variáveis de ambiente:
+    DISCORD_TOKEN   token do bot (obrigatório). Nunca cole no código!
+    OPENAI_API_KEY  chave da OpenAI pro /conversar pensar de verdade (opcional;
+                    sem ela, responde com frases prontas)
+    OPENAI_MODEL    modelo da OpenAI (opcional, padrão gpt-4o-mini)
 """
 
 import asyncio
+import json
 import os
+import random
+import re
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 # ---------------------------------------------------------------------------
@@ -31,118 +45,90 @@ from discord.ext import commands
 GUILD_ID = 1557609252749705236          # ZGY HUB - COMMUNITY
 VOICE_CHANNEL_ID = 1557966045774352414  # canal de voz ZGY HUB
 OWNER_ID = 1493316170437099551          # ZGY (snyc.lua)
+SCRIPT_CHANNEL_ID = 1560106096012558356  # canal de scripts do servidor
 
-MAX_FALAR_CHARS = 200        # tamanho máximo do texto do !falar
-COOLDOWN_SECONDS = 10        # espera entre !falar/!tocar da mesma pessoa
+MAX_FALAR_CHARS = 200        # tamanho máximo do texto do falar
+MAX_CONVERSAR_CHARS = 300    # tamanho máximo da pergunta do conversar
+COOLDOWN_SECONDS = 10        # espera entre falar/tocar da mesma pessoa
+CONVERSAR_COOLDOWN = 15      # espera entre conversar da mesma pessoa
+
+GUILD = discord.Object(id=GUILD_ID)
 
 intents = discord.Intents.default()
 intents.message_content = True   # pra enxergar os comandos (!call etc.)
 intents.voice_states = True      # pra saber em qual call a pessoa está
 
-bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
 
-_last_use = {}  # user_id -> timestamp do último !falar/!tocar
+class ZgyVozBot(commands.Bot):
+    async def setup_hook(self):
+        # Sincroniza os slash commands só nesta guild (aparece na hora,
+        # sem esperar a sincronização global do Discord).
+        try:
+            synced = await self.tree.sync(guild=GUILD)
+            print(f"Slash commands sincronizados: {[c.name for c in synced]}", flush=True)
+        except Exception as e:
+            print(f"Não consegui sincronizar slash commands ({e}). "
+                  "Confere se o bot foi adicionado com o scope applications.commands.", flush=True)
 
 
-def on_cooldown(user_id):
-    """True se a pessoa usou !falar/!tocar há menos de COOLDOWN_SECONDS."""
+bot = ZgyVozBot(command_prefix="!", intents=intents, help_command=None)
+
+_last_use = {}        # user_id -> timestamp do último falar/tocar
+_last_conversar = {}  # user_id -> timestamp do último conversar
+
+
+def _cooldown(store, user_id, seconds):
     if user_id == OWNER_ID:
         return False  # o dono não tem espera
     now = time.monotonic()
-    last = _last_use.get(user_id, 0)
-    if now - last < COOLDOWN_SECONDS:
+    if now - store.get(user_id, 0) < seconds:
         return True
-    _last_use[user_id] = now
+    store[user_id] = now
     return False
 
 
-async def ensure_voice(ctx):
+def on_cooldown(user_id):
+    return _cooldown(_last_use, user_id, COOLDOWN_SECONDS)
+
+
+# ---------------------------------------------------------------------------
+# Voz: entrar na call e falar (TTS)
+# ---------------------------------------------------------------------------
+async def ensure_voice(guild, author, send):
     """Garante que o bot está numa call. Retorna o VoiceClient ou None."""
-    voice_client = ctx.guild.voice_client if ctx.guild else None
+    voice_client = guild.voice_client if guild else None
     if voice_client and voice_client.is_connected():
         return voice_client
 
-    # Canal de quem chamou; se a pessoa não estiver em call, canal ZGY HUB.
     channel = None
-    if ctx.author.voice and ctx.author.voice.channel:
-        channel = ctx.author.voice.channel
+    if getattr(author, "voice", None) and author.voice.channel:
+        channel = author.voice.channel
     else:
         channel = bot.get_channel(VOICE_CHANNEL_ID)
 
     if channel is None:
-        await ctx.send("Não achei um canal de voz pra entrar. Entra numa call e chama de novo!")
+        await send("Não achei um canal de voz pra entrar. Entra numa call e chama de novo!")
         return None
 
     try:
         return await channel.connect()
     except discord.ClientException:
-        return ctx.guild.voice_client
-    except Exception as e:  # permissão faltando, canal cheio etc.
-        await ctx.send(f"Não consegui entrar na call ({e}). Confere se tenho permissão de Conectar e Falar.")
+        return guild.voice_client
+    except Exception as e:
+        await send(f"Não consegui entrar na call ({e}). Confere se tenho permissão de Conectar e Falar.")
         return None
 
 
-@bot.event
-async def on_ready():
-    print(f"ZGY VOZ online como {bot.user} (id {bot.user.id})", flush=True)
-
-
-@bot.command(name="call")
-async def call(ctx):
-    """Entra na call de quem chamou (ou no canal ZGY HUB)."""
-    if ctx.guild is None or ctx.guild.id != GUILD_ID:
-        return
-    voice_client = await ensure_voice(ctx)
-    if voice_client:
-        await ctx.send(f"Cheguei! Tô na call **{voice_client.channel.name}**. Manda `!falar oi` pra me ouvir.")
-
-
-@bot.command(name="saircall")
-async def saircall(ctx):
-    """Sai da call."""
-    if ctx.guild is None or ctx.guild.id != GUILD_ID:
-        return
-    voice_client = ctx.guild.voice_client
-    if voice_client and voice_client.is_connected():
-        await voice_client.disconnect()
-        await ctx.send("Saí da call. Quando quiser, chama com `!call`.")
-    else:
-        await ctx.send("Eu nem tô em call agora.")
-
-
-@bot.command(name="falar")
-async def falar(ctx, *, texto: str = ""):
-    """Fala o texto na call, em português."""
-    if ctx.guild is None or ctx.guild.id != GUILD_ID:
-        return
-    texto = texto.strip()
-    if not texto:
-        await ctx.send("Manda o texto junto, tipo: `!falar e aí galera`")
-        return
-    if len(texto) > MAX_FALAR_CHARS:
-        await ctx.send(f"Texto muito grande! No máximo {MAX_FALAR_CHARS} letras.")
-        return
-    if on_cooldown(ctx.author.id):
-        await ctx.send(f"Calma aí! Espera uns {COOLDOWN_SECONDS} segundinhos entre um comando e outro.")
-        return
-
-    voice_client = await ensure_voice(ctx)
-    if not voice_client:
-        return
-    if voice_client.is_playing():
-        await ctx.send("Tô falando/tocando agora, espera acabar ou manda `!parar`.")
-        return
-
-    # Gera o áudio do texto (gTTS = voz do Google Tradutor, português).
+async def speak(voice_client, texto):
+    """Fala o texto na call via gTTS. Retorna True se conseguiu tocar."""
     try:
         from gtts import gTTS
 
         tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
         tmp.close()
         await asyncio.to_thread(lambda: gTTS(texto, lang="pt").save(tmp.name))
-    except Exception as e:
-        await ctx.send(f"Não consegui gerar a voz ({e}).")
-        return
+    except Exception:
+        return False
 
     def cleanup(_error):
         try:
@@ -151,29 +137,192 @@ async def falar(ctx, *, texto: str = ""):
             pass
 
     voice_client.play(discord.FFmpegPCMAudio(tmp.name), after=cleanup)
+    return True
 
 
-@bot.command(name="tocar")
-async def tocar(ctx, *, busca: str = ""):
-    """Toca música do YouTube: !tocar <link ou nome da música>."""
-    if ctx.guild is None or ctx.guild.id != GUILD_ID:
-        return
-    busca = busca.strip()
-    if not busca:
-        await ctx.send("Manda o nome ou o link, tipo: `!tocar funk animado`")
-        return
-    if on_cooldown(ctx.author.id):
-        await ctx.send(f"Calma aí! Espera uns {COOLDOWN_SECONDS} segundinhos entre um comando e outro.")
-        return
+# ---------------------------------------------------------------------------
+# Spotify: resolve nome/artista pelo oEmbed público (sem credencial)
+# ---------------------------------------------------------------------------
+SPOTIFY_RE = re.compile(
+    r"(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(track|playlist|album)/([A-Za-z0-9]+)"
+    r"|spotify:(track|playlist|album):([A-Za-z0-9]+))"
+)
 
-    voice_client = await ensure_voice(ctx)
+
+def _spotify_oembed(url):
+    api = "https://open.spotify.com/oembed?url=" + urllib.parse.quote(url, safe="")
+    req = urllib.request.Request(api, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _spotify_artist(tipo, sid):
+    """Artista da faixa pela página embed pública (oEmbed só traz o título)."""
+    if tipo != "track":
+        return None
+    req = urllib.request.Request(
+        f"https://open.spotify.com/embed/track/{sid}",
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        html = resp.read().decode("utf-8", "ignore")
+    m = re.search(r'"artists":\[\{"name":"([^"]+)"', html)
+    return m.group(1) if m else None
+
+
+async def resolve_spotify(busca):
+    """Se a busca for link do Spotify, retorna (tipo, titulo) ou None."""
+    m = SPOTIFY_RE.search(busca)
+    if not m:
+        return None
+    tipo = m.group(1) or m.group(3)
+    sid = m.group(2) or m.group(4)
+    url = f"https://open.spotify.com/{tipo}/{sid}"
+    try:
+        data = await asyncio.to_thread(_spotify_oembed, url)
+    except Exception:
+        return (tipo, None)
+    titulo = (data.get("title") or "").strip() or None
+    if titulo:
+        try:
+            artista = await asyncio.to_thread(_spotify_artist, tipo, sid)
+        except Exception:
+            artista = None
+        if artista and artista.lower() not in titulo.lower():
+            titulo = f"{titulo} - {artista}"
+    return (tipo, titulo)
+
+
+# ---------------------------------------------------------------------------
+# Conversar: IA via OpenAI (se houver chave) ou frases prontas
+# ---------------------------------------------------------------------------
+SYSTEM_PROMPT = (
+    "Você é o My Brother, assistente da ZGY HUB no Discord. Fale português "
+    "brasileiro, jeito malandro leve e bem-humorado, frases curtas (2 ou 3), "
+    "sem palavrão pesado e sem xingar ninguém da galera. Ajude com banner, "
+    "painel Luau e dúvidas do servidor. Se pedirem script ou executor, não "
+    f"entregue código nem link: aponte o canal <#{SCRIPT_CHANNEL_ID}> do "
+    "servidor. Não invente preço fechado; preço é a confirmar com o ZGY."
+)
+
+FRASES_PRONTAS = [
+    "E aí, parceiro! Tô na área, mas meu cérebro de IA ainda não foi ligado. Fala com o ZGY pra me dar a chave que eu converso de verdade!",
+    "Salve, salve! Por enquanto só sei soltar frase pronta, mas já já eu penso sozinho. Manda um /tocar aí pra animar a call!",
+    "Opa! Cheguei, mas tô no modo papagaio ainda. Quando ligarem minha IA, a gente troca ideia de verdade, fechou?",
+    "Fala comigo! Hoje eu respondo no automático, mas a vibe da ZGY HUB tá garantida. Quer música? Manda /tocar com o nome ou link do Spotify!",
+]
+
+
+def _openai_reply(pergunta, nome):
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    model = os.environ.get("OPENAI_MODEL", "").strip() or "gpt-4o-mini"
+    payload = json.dumps({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"{nome} disse: {pergunta}"},
+        ],
+        "max_tokens": 180,
+        "temperature": 0.8,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data["choices"][0]["message"]["content"].strip()
+
+
+async def conversar_reply(pergunta, nome):
+    """Retorna (resposta, usou_ia)."""
+    if not os.environ.get("OPENAI_API_KEY", "").strip():
+        return random.choice(FRASES_PRONTAS), False
+    try:
+        resposta = await asyncio.to_thread(_openai_reply, pergunta, nome)
+        if resposta:
+            return resposta[:600], True
+    except Exception as e:
+        print(f"Erro na OpenAI: {e}", flush=True)
+    return random.choice(FRASES_PRONTAS), False
+
+
+# ---------------------------------------------------------------------------
+# Ações compartilhadas (prefixo ! e slash / chamam as mesmas funções)
+# ---------------------------------------------------------------------------
+async def do_call(guild, author, send):
+    voice_client = await ensure_voice(guild, author, send)
+    if voice_client:
+        await send(f"Cheguei! Tô na call **{voice_client.channel.name}**. "
+                   "Manda `/falar oi`, `/tocar` uma música ou `/conversar` comigo.")
+
+
+async def do_saircall(guild, send):
+    voice_client = guild.voice_client
+    if voice_client and voice_client.is_connected():
+        await voice_client.disconnect()
+        await send("Saí da call. Quando quiser, chama com `/call`.")
+    else:
+        await send("Eu nem tô em call agora.")
+
+
+async def do_falar(guild, author, send, texto):
+    texto = (texto or "").strip()
+    if not texto:
+        await send("Manda o texto junto, tipo: `/falar e aí galera`")
+        return
+    if len(texto) > MAX_FALAR_CHARS:
+        await send(f"Texto muito grande! No máximo {MAX_FALAR_CHARS} letras.")
+        return
+    if on_cooldown(author.id):
+        await send(f"Calma aí! Espera uns {COOLDOWN_SECONDS} segundinhos entre um comando e outro.")
+        return
+    voice_client = await ensure_voice(guild, author, send)
     if not voice_client:
         return
     if voice_client.is_playing():
-        await ctx.send("Já tá tocando algo. Manda `!parar` primeiro.")
+        await send("Tô falando/tocando agora, espera acabar ou manda `/parar`.")
+        return
+    if not await speak(voice_client, texto):
+        await send("Não consegui gerar a voz agora, tenta de novo.")
+
+
+async def do_tocar(guild, author, send, busca):
+    busca = (busca or "").strip()
+    if not busca:
+        await send("Manda o nome ou o link, tipo: `/tocar funk animado` ou cola um link do Spotify.")
+        return
+    if on_cooldown(author.id):
+        await send(f"Calma aí! Espera uns {COOLDOWN_SECONDS} segundinhos entre um comando e outro.")
+        return
+    voice_client = await ensure_voice(guild, author, send)
+    if not voice_client:
+        return
+    if voice_client.is_playing():
+        await send("Já tá tocando algo. Manda `/parar` primeiro.")
         return
 
-    await ctx.send("Procurando a música, peraí...")
+    # Link do Spotify? Descobre o nome e toca a faixa correspondente.
+    spotify = await resolve_spotify(busca)
+    spotify_titulo = None
+    if spotify:
+        tipo, spotify_titulo = spotify
+        if not spotify_titulo:
+            await send("Não consegui ler esse link do Spotify. Tenta o nome da música direto.")
+            return
+        busca = spotify_titulo
+        if tipo in ("playlist", "album"):
+            await send(f"🎧 Do Spotify: **{spotify_titulo}** ({tipo}). "
+                       "Vou tocar a faixa correspondente que eu achar; playlist inteira eu não enfileiro ainda.")
+        else:
+            await send(f"🎧 Do Spotify: **{spotify_titulo}**. Procurando pra tocar...")
+
+    if not spotify:
+        await send("Procurando a música, peraí...")
     try:
         import yt_dlp
 
@@ -192,7 +341,7 @@ async def tocar(ctx, *, busca: str = ""):
         stream_url = info["url"]
         title = info.get("title", "música")
     except Exception as e:
-        await ctx.send(f"Não consegui achar/tocar essa música ({e}).")
+        await send(f"Não consegui achar/tocar essa música ({e}).")
         return
 
     ffmpeg_opts = {
@@ -200,35 +349,159 @@ async def tocar(ctx, *, busca: str = ""):
         "options": "-vn",
     }
     voice_client.play(discord.FFmpegPCMAudio(stream_url, **ffmpeg_opts))
-    await ctx.send(f"Tocando agora: **{title}** 🎵")
+    if spotify_titulo:
+        await send(f"Tocando agora: **{spotify_titulo}** 🎵 (via YouTube: {title})")
+    else:
+        await send(f"Tocando agora: **{title}** 🎵")
+
+
+async def do_conversar(guild, author, send, texto):
+    texto = (texto or "").strip()
+    if not texto:
+        await send("Fala comigo! Tipo: `/conversar e aí, qual a boa de hoje?`")
+        return
+    if len(texto) > MAX_CONVERSAR_CHARS:
+        await send(f"Pergunta muito grande! No máximo {MAX_CONVERSAR_CHARS} letras.")
+        return
+    if _cooldown(_last_conversar, author.id, CONVERSAR_COOLDOWN):
+        await send(f"Calma aí! Espera uns {CONVERSAR_COOLDOWN} segundinhos pra conversar de novo.")
+        return
+
+    resposta, usou_ia = await conversar_reply(texto, author.display_name)
+    aviso = "" if usou_ia else "\n_(modo frase pronta: falta a variável OPENAI_API_KEY no Railway pra eu pensar de verdade)_"
+    await send(f"💬 {resposta}{aviso}")
+
+    # Fala a resposta na call também, se der (sem atropelar música).
+    voice_client = await ensure_voice(guild, author, send)
+    if voice_client and not voice_client.is_playing():
+        await speak(voice_client, resposta[:MAX_FALAR_CHARS])
+
+
+async def do_parar(guild, send):
+    voice_client = guild.voice_client
+    if voice_client and voice_client.is_playing():
+        voice_client.stop()
+        await send("Parei!")
+    else:
+        await send("Não tá tocando nada agora.")
+
+
+AJUDA_TEXTO = (
+    "**ZGY VOZ — comandos da call** 🎙️ (barra `/` ou `!`, tanto faz)\n"
+    "`/call` — entro na tua call (ou no canal ZGY HUB)\n"
+    "`/falar <texto>` — falo o texto na call\n"
+    "`/tocar <nome ou link>` — toco música (nome, YouTube ou link do Spotify)\n"
+    "`/conversar <texto>` — converso contigo e falo a resposta na call\n"
+    "`/parar` — paro o que estiver tocando\n"
+    "`/saircall` — saio da call"
+)
+
+
+def _ok(guild):
+    return guild is not None and guild.id == GUILD_ID
+
+
+# ---------------------------------------------------------------------------
+# Comandos com prefixo !
+# ---------------------------------------------------------------------------
+@bot.event
+async def on_ready():
+    print(f"ZGY VOZ online como {bot.user} (id {bot.user.id})", flush=True)
+
+
+@bot.command(name="call")
+async def call_cmd(ctx):
+    if _ok(ctx.guild):
+        await do_call(ctx.guild, ctx.author, ctx.send)
+
+
+@bot.command(name="saircall")
+async def saircall_cmd(ctx):
+    if _ok(ctx.guild):
+        await do_saircall(ctx.guild, ctx.send)
+
+
+@bot.command(name="falar")
+async def falar_cmd(ctx, *, texto: str = ""):
+    if _ok(ctx.guild):
+        await do_falar(ctx.guild, ctx.author, ctx.send, texto)
+
+
+@bot.command(name="tocar")
+async def tocar_cmd(ctx, *, busca: str = ""):
+    if _ok(ctx.guild):
+        await do_tocar(ctx.guild, ctx.author, ctx.send, busca)
+
+
+@bot.command(name="conversar")
+async def conversar_cmd(ctx, *, texto: str = ""):
+    if _ok(ctx.guild):
+        await do_conversar(ctx.guild, ctx.author, ctx.send, texto)
 
 
 @bot.command(name="parar")
-async def parar(ctx):
-    """Para o que estiver tocando/falando."""
-    if ctx.guild is None or ctx.guild.id != GUILD_ID:
-        return
-    voice_client = ctx.guild.voice_client
-    if voice_client and voice_client.is_playing():
-        voice_client.stop()
-        await ctx.send("Parei!")
-    else:
-        await ctx.send("Não tá tocando nada agora.")
+async def parar_cmd(ctx):
+    if _ok(ctx.guild):
+        await do_parar(ctx.guild, ctx.send)
 
 
 @bot.command(name="ajuda-voz")
-async def ajuda_voz(ctx):
-    """Lista os comandos de voz."""
-    if ctx.guild is None or ctx.guild.id != GUILD_ID:
-        return
-    await ctx.send(
-        "**ZGY VOZ — comandos da call** 🎙️\n"
-        "`!call` — entro na tua call (ou no canal ZGY HUB)\n"
-        "`!falar <texto>` — falo o texto na call\n"
-        "`!tocar <nome ou link>` — toco música do YouTube\n"
-        "`!parar` — paro o que estiver tocando\n"
-        "`!saircall` — saio da call"
-    )
+async def ajuda_voz_cmd(ctx):
+    if _ok(ctx.guild):
+        await ctx.send(AJUDA_TEXTO)
+
+
+# ---------------------------------------------------------------------------
+# Slash commands /
+# ---------------------------------------------------------------------------
+def _slash_send(interaction):
+    async def send(msg):
+        if interaction.response.is_done():
+            await interaction.followup.send(msg)
+        else:
+            await interaction.response.send_message(msg)
+    return send
+
+
+@bot.tree.command(name="call", description="Entra na tua call (ou no canal ZGY HUB)", guild=GUILD)
+async def call_slash(interaction: discord.Interaction):
+    await do_call(interaction.guild, interaction.user, _slash_send(interaction))
+
+
+@bot.tree.command(name="saircall", description="Sai da call", guild=GUILD)
+async def saircall_slash(interaction: discord.Interaction):
+    await do_saircall(interaction.guild, _slash_send(interaction))
+
+
+@bot.tree.command(name="falar", description="Fala um texto na call, em português", guild=GUILD)
+@app_commands.describe(texto="O que eu devo falar na call")
+async def falar_slash(interaction: discord.Interaction, texto: str):
+    await interaction.response.defer()
+    await do_falar(interaction.guild, interaction.user, _slash_send(interaction), texto)
+
+
+@bot.tree.command(name="tocar", description="Toca música: nome, link do YouTube ou link do Spotify", guild=GUILD)
+@app_commands.describe(busca="Nome da música, link do YouTube ou link do Spotify")
+async def tocar_slash(interaction: discord.Interaction, busca: str):
+    await interaction.response.defer()
+    await do_tocar(interaction.guild, interaction.user, _slash_send(interaction), busca)
+
+
+@bot.tree.command(name="conversar", description="Conversa com o My Brother (responde no texto e na call)", guild=GUILD)
+@app_commands.describe(texto="O que tu quer falar comigo")
+async def conversar_slash(interaction: discord.Interaction, texto: str):
+    await interaction.response.defer()
+    await do_conversar(interaction.guild, interaction.user, _slash_send(interaction), texto)
+
+
+@bot.tree.command(name="parar", description="Para o que estiver tocando/falando", guild=GUILD)
+async def parar_slash(interaction: discord.Interaction):
+    await do_parar(interaction.guild, _slash_send(interaction))
+
+
+@bot.tree.command(name="ajuda-voz", description="Lista os comandos de voz", guild=GUILD)
+async def ajuda_voz_slash(interaction: discord.Interaction):
+    await interaction.response.send_message(AJUDA_TEXTO)
 
 
 def main():
