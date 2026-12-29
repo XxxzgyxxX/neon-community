@@ -35,7 +35,9 @@ Variáveis de ambiente:
 """
 
 import asyncio
+import importlib.metadata
 import io
+import platform
 import threading
 import uuid
 import wave
@@ -193,7 +195,37 @@ def _ffmpeg_has_libopus():
         return False
 
 
+def _pkg_version(name):
+    try:
+        return importlib.metadata.version(name)
+    except Exception:
+        return "AUSENTE"
+
+
+def _versions():
+    return {
+        "python": platform.python_version(),
+        "discord.py": _pkg_version("discord.py"),
+        "davey": _pkg_version("davey"),
+        "PyNaCl": _pkg_version("PyNaCl"),
+        "voice-recv": _pkg_version("discord-ext-voice-recv"),
+        "yt-dlp": _pkg_version("yt-dlp"),
+    }
+
+
+def _log_versions():
+    v = _versions()
+    print("[versoes] " + " ".join(f"{k}={val}" for k, val in v.items()), flush=True)
+    # davey 0.2+ com discord.py 2.7.1 = frames sem DAVE = silencio total.
+    if v["davey"].startswith("0.2"):
+        print("[versoes] ALERTA: davey 0.2.x quebra o envio de voz no "
+              "discord.py 2.7.1 (silencio). Pin: davey>=0.1.6,<0.2", flush=True)
+    if v["davey"] == "AUSENTE":
+        print("[versoes] ALERTA: davey AUSENTE - voz nao funciona sem DAVE", flush=True)
+
+
 def _log_audio_env():
+    _log_versions()
     print(f"[audio] ffmpeg={FFMPEG} existe={shutil.which('ffmpeg') is not None} "
           f"encoder_libopus={_ffmpeg_has_libopus()}", flush=True)
     _ensure_opus()
@@ -280,11 +312,22 @@ def on_cooldown(user_id):
 # ---------------------------------------------------------------------------
 
 async def _unmute(guild, vc):
-    """Força self_mute/self_deaf False e loga o estado REAL."""
-    try:
-        await guild.change_voice_state(channel=vc.channel, self_mute=False, self_deaf=False)
-    except Exception as e:
-        print(f"[call] change_voice_state falhou: {e}", flush=True)
+    """Loga o estado REAL; só mexe se estiver mutado de verdade.
+
+    Antes chamava guild.change_voice_state() em TODA entrada/comando:
+    isso reenvia o opcode 4 e pode renegociar a sessão de voz/DAVE no
+    meio do caminho. O connect já vai com self_mute=False, então só
+    corrigimos se o estado real mostrar mute.
+    """
+    st0 = guild.me.voice if guild and guild.me else None
+    if st0 is not None and (getattr(st0, "self_mute", False)
+                            or getattr(st0, "self_deaf", False)):
+        try:
+            await guild.change_voice_state(
+                channel=vc.channel, self_mute=False, self_deaf=False)
+            print("[call] estava self_mute/self_deaf; corrigi", flush=True)
+        except Exception as e:
+            print(f"[call] change_voice_state falhou: {e}", flush=True)
     await asyncio.sleep(0.5)
     st = guild.me.voice if guild and guild.me else None
     perms = vc.channel.permissions_for(guild.me) if guild and guild.me else None
@@ -1096,6 +1139,57 @@ async def do_parar(guild, send):
         await send("Não tá tocando nada agora.")
 
 
+def _dave_state(vc):
+    """Estado da sessão DAVE (defensivo: atributos internos variam)."""
+    if vc is None:
+        return "sem cliente de voz"
+    conn = getattr(vc, "_connection", None)
+    session = getattr(conn, "dave_session", None) if conn else None
+    if session is None:
+        return "dave_session=None (DAVE nao negociado!)"
+    ready = getattr(session, "ready", None)
+    can_enc = getattr(conn, "can_encrypt", None)
+    proto = getattr(conn, "dave_protocol_version", None)
+    return f"dave ready={ready} can_encrypt={can_enc} protocolo={proto}"
+
+
+async def do_diagnostico(guild, author, send):
+    if author.id not in (OWNER_ID, TRUSTED_BOT_ID):
+        await send("Diagnóstico só pro ZGY, parceiro. 😎")
+        return
+    _ensure_opus()
+    vc = guild.voice_client if guild else None
+    st = guild.me.voice if guild and guild.me else None
+    perms = (vc.channel.permissions_for(guild.me)
+             if vc is not None and guild and guild.me else None)
+    v = _versions()
+    linhas = [
+        "🩺 **Diagnóstico ZGY VOZ**",
+        "versões: " + " · ".join(f"{k} {val}" for k, val in v.items()),
+        f"ffmpeg: `{FFMPEG}` encoder_libopus={_ffmpeg_has_libopus()}",
+        f"opus carregado={discord.opus.is_loaded()}",
+        f"cliente: {_client_name(vc) if vc else 'fora da call'} "
+        f"conectado={vc.is_connected() if vc else False} "
+        f"tocando={vc.is_playing() if vc else False} "
+        f"canal={vc.channel.name if vc else '-'}",
+        _dave_state(vc),
+        f"estado: self_mute={getattr(st,'self_mute',None)} "
+        f"self_deaf={getattr(st,'self_deaf',None)} "
+        f"mute={getattr(st,'mute',None)} suppress={getattr(st,'suppress',None)} "
+        f"connect={getattr(perms,'connect',None)} speak={getattr(perms,'speak',None)}",
+        f"automatico={'ligado' if _auto['enabled'] else 'desligado'} "
+        f"openai_key={'presente' if os.environ.get('OPENAI_API_KEY','').strip() else 'ausente'}"
+        f"{' (INVÁLIDA/401)' if _openai_key_invalid else ''}",
+    ]
+    if v["davey"].startswith("0.2"):
+        linhas.append("⚠️ **davey 0.2.x detectado: é a causa conhecida de "
+                      "silêncio total com discord.py 2.7.1.** Redeploy com "
+                      "o pin davey<0.2.")
+    texto = "\n".join(linhas)
+    print("[diagnostico]\n" + texto, flush=True)
+    await send(texto)
+
+
 AJUDA_TEXTO = (
     "**ZGY VOZ — comandos da call** 🎙️ (barra `/` ou `!`, tanto faz)\n"
     "`/call` — entro na tua call (ou no canal ZGY HUB)\n"
@@ -1161,6 +1255,12 @@ async def automatico_cmd(ctx):
 async def parar_cmd(ctx):
     if _ok(ctx.guild):
         await do_parar(ctx.guild, ctx.send)
+
+
+@bot.command(name="diagnostico")
+async def diagnostico_cmd(ctx):
+    if _ok(ctx.guild):
+        await do_diagnostico(ctx.guild, ctx.author, ctx.send)
 
 
 @bot.command(name="ajuda-voz")
@@ -1277,6 +1377,12 @@ async def automatico_slash(interaction: discord.Interaction):
 @bot.tree.command(name="parar", description="Para o que estiver tocando/falando", guild=GUILD)
 async def parar_slash(interaction: discord.Interaction):
     await _slash_guard(interaction, do_parar(interaction.guild, _slash_send(interaction)))
+
+
+@bot.tree.command(name="diagnostico", description="(Só ZGY) Mostra versões e estado da voz/DAVE", guild=GUILD)
+async def diagnostico_slash(interaction: discord.Interaction):
+    await _slash_guard(interaction, do_diagnostico(
+        interaction.guild, interaction.user, _slash_send(interaction)))
 
 
 @bot.tree.command(name="ajuda-voz", description="Lista os comandos de voz", guild=GUILD)

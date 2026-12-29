@@ -184,7 +184,11 @@ custa por uso (centavinhos). Opcional: `OPENAI_TTS_VOICE` troca a voz base
   No log, a linha `[call] entrei em ... cliente=VoiceClient(comum)` é o
   normal pra tocar/falar; `VoiceRecvClient(escuta)` só aparece com o
   `/automatico` ligado (a biblioteca de escuta é alpha e quebra o envio
-  de áudio, por isso ela não é mais o padrão).
+  de áudio, por isso ela não é mais o padrão). **Causa conhecida de
+  silêncio total:** `davey` 0.2.x com discord.py 2.7.1 — o bot toca e
+  acende verde, mas ninguém ouve. O `requirements.txt` já prende
+  `davey>=0.1.6,<0.2`; confere no log a linha `[versoes]` (tem que
+  mostrar davey 0.1.x) ou manda `!diagnostico` no chat (só o ZGY).
 - **`/tocar` falha:** o bot tenta o YouTube e cai pro SoundCloud sozinho —
   inclusive se a música começar e a fonte barrar o áudio na hora (403),
   ele troca de fonte automaticamente e avisa no chat. Se avisar que não

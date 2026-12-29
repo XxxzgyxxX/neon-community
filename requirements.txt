@@ -1,5 +1,11 @@
-discord.py[voice]>=2.7,<3  # >=2.7 tem DAVE (E2EE obrigatório); cliente comum envia áudio
+discord.py[voice]==2.7.1
+# CRITICO: davey 0.2.x muda as transicoes de chave DAVE e o discord.py
+# 2.7.1 ainda nao trata isso: o bot entra, "toca", acende verde, mas os
+# frames vao sem criptografia DAVE e ninguem ouve nada (silencio total).
+# O extra [voice] pede davey>=0.1 sem teto, entao o pip pega o 0.2 quebrado.
+# Pin abaixo de 0.2 ate o discord.py suportar a API nova.
+davey>=0.1.6,<0.2
+PyNaCl>=1.5,<1.6
 gTTS>=2.5
 yt-dlp>=2024.0
-PyNaCl>=1.5
 discord-ext-voice-recv==0.5.2a179
