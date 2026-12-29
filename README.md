@@ -143,7 +143,13 @@ Mandando `/automatico` de novo, desliga. Detalhes:
 - Enquanto toca música ou ele mesmo fala, ele **ignora** a escuta (não se
   ouve nem interrompe a música). Espera ~18s entre uma resposta e outra.
 - Precisa da variável `OPENAI_API_KEY` (a mesma do `/conversar`). Sem ela,
-  o automático nem liga.
+  o automático nem liga. Com chave **inválida (401)** ele ouve a fala mas
+  não transcreve, e avisa no chat — troca a chave nas Variables do Railway.
+- A escuta descriptografa o **DAVE** (criptografia obrigatória da call)
+  com a sessão do próprio discord.py antes de decodificar o áudio; a
+  biblioteca de escuta sozinha não sabe DAVE e ficava surda. Pra conferir:
+  liga o automático, fala na call e manda `!diagnostico` — a linha
+  `escuta: pacotes=... dave_ok=...` tem que subir.
 - ⚠️ **Custa por uso:** cada fala respondida gasta transcrição + resposta na
   OpenAI (modelos baratinhos, centavos por conversa, mas soma se deixar
   ligado o dia todo com a call cheia). Desliga quando não for usar.

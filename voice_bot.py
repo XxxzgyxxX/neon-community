@@ -64,25 +64,61 @@ try:
 except Exception:  # sem a lib, o resto do bot funciona; só o /automatico não
     voice_recv = None
 
-# A lib de escuta (alpha) morre no primeiro pacote opus corrompido/DAVE:
-# OpusError no _decode_packet derruba o PacketRouter inteiro e o
-# /automatico para de ouvir pra sempre. Aqui a gente pula o pacote ruim
-# (silêncio de 20ms + decoder novo) e segue vivo, contando os pulos.
-_opus_skip_count = 0
+# Escuta + DAVE: o discord.py 2.7 só ENVIA com DAVE; receber é da lib
+# voice-recv (alpha, sem DAVE): ela abre o envelope externo (NaCl) e
+# entrega o frame ainda criptografado DAVE pro decoder opus ->
+# "corrupted stream" em tudo e o /automatico fica surdo. Correção
+# (mesma do PR imayhaveborkedit/discord-ext-voice-recv#54): antes de
+# decodificar, descriptografa com a sessão DAVE que o discord.py já
+# mantém pra enviar: dave_session.decrypt(user_id, MediaType.audio, data).
+# Pacote ruim vira silêncio de 20ms (não derruba o PacketRouter).
+_auto_stats = {
+    "pacotes": 0, "dave_ok": 0, "dave_fail": 0, "opus_skip": 0,
+    "pcm_frames": 0, "ultimo_usuario": None, "ultima_fala_em": None,
+    "ultima_transcricao": None, "ultimo_erro": None,
+}
 if voice_recv is not None:
     try:
+        import davey as _davey
         from discord.ext.voice_recv import opus as _vr_opus
+        try:
+            from discord.ext.voice_recv.rtp import OPUS_SILENCE as _OPUS_SILENCE
+        except Exception:
+            _OPUS_SILENCE = b"\xf8\xff\xfe"
         _orig_decode_packet = _vr_opus.PacketDecoder._decode_packet
 
-        def _decode_packet_resiliente(self, packet):
-            global _opus_skip_count
+        def _decode_packet_dave(self, packet):
+            _auto_stats["pacotes"] += 1
+            data = getattr(packet, "decrypted_data", None)
+            if data and len(data) > 3:
+                try:
+                    vc = self.sink.voice_client
+                    conn = vc._connection
+                    session = getattr(conn, "dave_session", None)
+                    proto = getattr(conn, "dave_protocol_version", 0) or 0
+                    if session is not None and proto > 0:
+                        user_id = (getattr(self, "_cached_id", None)
+                                   or vc._get_id_from_ssrc(self.ssrc))
+                        if not user_id:
+                            raise LookupError(f"sem user pro ssrc {self.ssrc}")
+                        packet.decrypted_data = session.decrypt(
+                            int(user_id), _davey.MediaType.audio, bytes(data))
+                        _auto_stats["dave_ok"] += 1
+                except Exception as e:
+                    _auto_stats["dave_fail"] += 1
+                    _auto_stats["ultimo_erro"] = f"DAVE decrypt: {type(e).__name__}: {e}"
+                    if _auto_stats["dave_fail"] == 1 or _auto_stats["dave_fail"] % 50 == 0:
+                        print(f"[automatico] DAVE decrypt falhou "
+                              f"(total={_auto_stats['dave_fail']}): {e!r}", flush=True)
+                    packet.decrypted_data = _OPUS_SILENCE
             try:
                 return _orig_decode_packet(self, packet)
             except Exception as e:  # discord.opus.OpusError e afins
-                _opus_skip_count += 1
-                if _opus_skip_count == 1 or _opus_skip_count % 50 == 0:
+                _auto_stats["opus_skip"] += 1
+                _auto_stats["ultimo_erro"] = f"opus: {type(e).__name__}: {e}"
+                if _auto_stats["opus_skip"] == 1 or _auto_stats["opus_skip"] % 50 == 0:
                     print(f"[automatico] pacote opus pulado "
-                          f"(total={_opus_skip_count}): {type(e).__name__}: {e}",
+                          f"(total={_auto_stats['opus_skip']}): {type(e).__name__}: {e}",
                           flush=True)
                 try:
                     self._decoder = discord.opus.Decoder()
@@ -90,10 +126,11 @@ if voice_recv is not None:
                     pass
                 return packet, b"\x00" * 3840  # 20ms de silêncio 48kHz estéreo
 
-        _vr_opus.PacketDecoder._decode_packet = _decode_packet_resiliente
-        print("[automatico] proteção contra pacote opus corrompido ativa", flush=True)
+        _vr_opus.PacketDecoder._decode_packet = _decode_packet_dave
+        print("[automatico] DAVE decrypt na escuta ativo (dave_session.decrypt "
+              "antes do opus)", flush=True)
     except Exception as e:
-        print(f"[automatico] não consegui aplicar proteção opus: {e}", flush=True)
+        print(f"[automatico] não consegui aplicar DAVE decrypt: {e}", flush=True)
 
 # ---------------------------------------------------------------------------
 # Configuração da ZGY HUB
@@ -361,7 +398,8 @@ async def _connect_voice(guild, channel, recv=False):
     antigo sem DAVE) só entra quando o /automatico liga a escuta — usado
     sempre, ele quebrava o envio: play() ok, mas silêncio na call.
     """
-    kwargs = {"timeout": 15.0, "self_mute": False}
+    # self_deaf=False explícito: surdo o Discord nem manda áudio pra escuta.
+    kwargs = {"timeout": 15.0, "self_mute": False, "self_deaf": False}
     if recv:
         kwargs["cls"] = voice_recv.VoiceRecvClient
     vc = await channel.connect(**kwargs)
@@ -960,6 +998,9 @@ def _auto_on_audio(user, data):
     pcm = getattr(data, "pcm", None)
     if not pcm:
         return
+    _auto_stats["pcm_frames"] += 1
+    _auto_stats["ultimo_usuario"] = user.display_name
+    _auto_stats["ultima_fala_em"] = time.strftime("%H:%M:%S")
     now = time.monotonic()
     with _auto["lock"]:
         buf = _auto["buffers"].setdefault(
@@ -1014,10 +1055,26 @@ async def _auto_process(name, pcm):
     try:
         texto = await asyncio.to_thread(_transcribe, _pcm_to_wav(pcm))
     except Exception as e:
+        global _openai_key_invalid
+        if getattr(e, "code", None) == 401:
+            _openai_key_invalid = True
+            _auto_stats["ultimo_erro"] = "transcrição 401: OPENAI_API_KEY inválida no Railway"
+        else:
+            _auto_stats["ultimo_erro"] = f"transcrição: {type(e).__name__}: {e}"
         print(f"[automatico] transcrição falhou: {e}", flush=True)
+        if channel is not None and getattr(e, "code", None) == 401:
+            try:
+                await channel.send("🎙️ Ouvi a fala, mas a chave da OpenAI no "
+                                   "Railway tá **inválida (401)** — sem chave "
+                                   "válida eu não transcrevo. Troca a "
+                                   "`OPENAI_API_KEY` nas Variables (direto lá, "
+                                   "nunca no chat).")
+            except Exception:
+                pass
         return
     if len(texto) < 3:
         return
+    _auto_stats["ultima_transcricao"] = f"{name}: {texto[:120]}"
     print(f"[automatico] {name}: {texto!r}", flush=True)
     resposta, _usou_ia = await conversar_reply(texto[:MAX_CONVERSAR_CHARS], name)
     _auto["last_reply"] = time.monotonic()
@@ -1122,11 +1179,25 @@ async def do_automatico(guild, author, send, text_channel):
             print(f"[automatico] listen falhou (retry): {e}", flush=True)
             await send("Não consegui começar a ouvir a call 😅 Tenta `/saircall` e liga de novo.")
             return
+    # Passthrough: aceita frame sem DAVE nos primeiros segundos da
+    # transição de chave (senão o decrypt falha em rajada no começo).
+    try:
+        session = vc._connection.dave_session
+        if session is not None and hasattr(session, "set_passthrough_mode"):
+            session.set_passthrough_mode(True, 10)
+            print("[automatico] dave passthrough ligado (10s)", flush=True)
+    except Exception as e:
+        print(f"[automatico] passthrough falhou (segue sem): {e}", flush=True)
+    for k in ("pacotes", "dave_ok", "dave_fail", "opus_skip", "pcm_frames"):
+        _auto_stats[k] = 0
     _auto["task"] = asyncio.create_task(_auto_checker())
     print("[automatico] escuta LIGADA", flush=True)
+    aviso_chave = (" ⚠️ Mas a `OPENAI_API_KEY` do Railway tá inválida (401): "
+                   "eu ouço, só não transcrevo até trocar a chave lá."
+                   if _openai_key_invalid else "")
     await send("🎙️ **Modo automático ligado!** Tô ouvindo a call: quando alguém "
                "falar, eu transcrevo e respondo aqui e na voz. "
-               "Pra desligar, o ZGY manda `/automatico` de novo.")
+               "Pra desligar, o ZGY manda `/automatico` de novo." + aviso_chave)
 
 
 
@@ -1180,7 +1251,21 @@ async def do_diagnostico(guild, author, send):
         f"automatico={'ligado' if _auto['enabled'] else 'desligado'} "
         f"openai_key={'presente' if os.environ.get('OPENAI_API_KEY','').strip() else 'ausente'}"
         f"{' (INVÁLIDA/401)' if _openai_key_invalid else ''}",
+        f"escuta: pacotes={_auto_stats['pacotes']} "
+        f"dave_ok={_auto_stats['dave_ok']} dave_fail={_auto_stats['dave_fail']} "
+        f"opus_pulados={_auto_stats['opus_skip']} pcm_frames={_auto_stats['pcm_frames']}",
+        f"última fala: {_auto_stats['ultimo_usuario'] or '-'} "
+        f"às {_auto_stats['ultima_fala_em'] or '-'} · "
+        f"transcrição: {_auto_stats['ultima_transcricao'] or '-'}",
     ]
+    if _auto_stats["ultimo_erro"]:
+        linhas.append(f"último erro escuta: {_auto_stats['ultimo_erro']}")
+    if _auto["enabled"] and _auto_stats["pacotes"] == 0:
+        linhas.append("⚠️ escuta ligada mas ZERO pacotes: ninguém falou ainda, "
+                      "ou bot surdo (self_deaf) / fora da call certa.")
+    elif _auto["enabled"] and _auto_stats["dave_ok"] == 0 and _auto_stats["dave_fail"] > 0:
+        linhas.append("⚠️ pacotes chegam mas DAVE decrypt falha em todos: "
+                      "ver log [automatico].")
     if v["davey"].startswith("0.2"):
         linhas.append("⚠️ **davey 0.2.x detectado: é a causa conhecida de "
                       "silêncio total com discord.py 2.7.1.** Redeploy com "
