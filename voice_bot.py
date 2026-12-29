@@ -229,10 +229,34 @@ def on_cooldown(user_id):
 # ---------------------------------------------------------------------------
 # Voz: entrar na call e falar (TTS)
 # ---------------------------------------------------------------------------
+
+async def _unmute(guild, vc):
+    """Força self_mute/self_deaf False e loga o estado REAL."""
+    try:
+        await guild.change_voice_state(channel=vc.channel, self_mute=False, self_deaf=False)
+    except Exception as e:
+        print(f"[call] change_voice_state falhou: {e}", flush=True)
+    await asyncio.sleep(0.5)
+    st = guild.me.voice if guild and guild.me else None
+    perms = vc.channel.permissions_for(guild.me) if guild and guild.me else None
+    print(f"[call] estado real self_mute={getattr(st,'self_mute',None)} "
+          f"self_deaf={getattr(st,'self_deaf',None)} mute={getattr(st,'mute',None)} "
+          f"deaf={getattr(st,'deaf',None)} suppress={getattr(st,'suppress',None)} "
+          f"connect={getattr(perms,'connect',None)} speak={getattr(perms,'speak',None)}",
+          flush=True)
+    # Se estiver server-mutado/suprimido, tenta tirar (precisa de permissão).
+    if st is not None and (getattr(st,'mute',False) or getattr(st,'suppress',False)):
+        try:
+            await guild.me.edit(mute=False)
+            print("[call] tentei tirar server-mute", flush=True)
+        except Exception as e:
+            print(f"[call] não consegui tirar server-mute: {e}", flush=True)
+
 async def ensure_voice(guild, author, send):
     """Garante que o bot está numa call. Retorna o VoiceClient ou None."""
     voice_client = guild.voice_client if guild else None
     if voice_client and voice_client.is_connected():
+        await _unmute(guild, voice_client)
         return voice_client
 
     channel = None
@@ -250,7 +274,8 @@ async def ensure_voice(guild, author, send):
         if voice_recv is not None:
             kwargs["cls"] = voice_recv.VoiceRecvClient
         vc = await channel.connect(**kwargs)
-        print(f'[call] entrei em {channel.name} self_mute={vc.is_connected()}', flush=True)
+        print(f"[call] entrei em {channel.name} conectado={vc.is_connected()}", flush=True)
+        await _unmute(guild, vc)
         return vc
     except discord.ClientException:
         return guild.voice_client
@@ -879,16 +904,28 @@ async def do_automatico(guild, author, send, text_channel):
         await asyncio.sleep(1)
         vc = await channel.connect(timeout=15.0, self_mute=False,
                                    cls=voice_recv.VoiceRecvClient)
+        await _unmute(guild, vc)
     _auto["enabled"] = True
     _auto["text_channel"] = text_channel
     _auto["last_reply"] = 0.0
+    # Espera conectar de verdade antes de escutar (race "Not connected").
+    for _ in range(40):
+        if vc.is_connected():
+            break
+        await asyncio.sleep(0.25)
     try:
         vc.listen(voice_recv.BasicSink(_auto_on_audio))
-    except Exception as e:
-        _auto["enabled"] = False
-        print(f"[automatico] listen falhou: {e}", flush=True)
-        await send("Não consegui começar a ouvir a call 😅 Tenta `/saircall` e liga de novo.")
-        return
+    except Exception:
+        await asyncio.sleep(1.5)
+        try:
+            if not vc.is_connected():
+                vc = await ensure_voice(guild, author, send)
+            vc.listen(voice_recv.BasicSink(_auto_on_audio))
+        except Exception as e:
+            _auto["enabled"] = False
+            print(f"[automatico] listen falhou (retry): {e}", flush=True)
+            await send("Não consegui começar a ouvir a call 😅 Tenta `/saircall` e liga de novo.")
+            return
     _auto["task"] = asyncio.create_task(_auto_checker())
     print("[automatico] escuta LIGADA", flush=True)
     await send("🎙️ **Modo automático ligado!** Tô ouvindo a call: quando alguém "
