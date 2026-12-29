@@ -301,12 +301,66 @@ async def _unmute(guild, vc):
         except Exception as e:
             print(f"[call] não consegui tirar server-mute: {e}", flush=True)
 
-async def ensure_voice(guild, author, send):
-    """Garante que o bot está numa call. Retorna o VoiceClient ou None."""
+def _is_recv_client(vc):
+    return (voice_recv is not None
+            and isinstance(vc, voice_recv.VoiceRecvClient))
+
+
+def _client_name(vc):
+    return "VoiceRecvClient(escuta)" if _is_recv_client(vc) else "VoiceClient(comum)"
+
+
+async def _connect_voice(guild, channel, recv=False):
+    """Conecta com o cliente certo e loga qual foi.
+
+    PADRÃO = VoiceClient comum do discord.py (>=2.7, com DAVE): é ele que
+    ENVIA áudio (tocar/falar/conversar). O VoiceRecvClient (alpha, gateway
+    antigo sem DAVE) só entra quando o /automatico liga a escuta — usado
+    sempre, ele quebrava o envio: play() ok, mas silêncio na call.
+    """
+    kwargs = {"timeout": 15.0, "self_mute": False}
+    if recv:
+        kwargs["cls"] = voice_recv.VoiceRecvClient
+    vc = await channel.connect(**kwargs)
+    print(f"[call] entrei em {channel.name} cliente={_client_name(vc)} "
+          f"conectado={vc.is_connected()}", flush=True)
+    await _unmute(guild, vc)
+    return vc
+
+
+async def ensure_voice(guild, author, send, recv=False):
+    """Garante que o bot está numa call com o cliente certo.
+
+    recv=False (padrão): VoiceClient comum, pra tocar/falar/conversar.
+    recv=True: VoiceRecvClient, só pro /automatico escutar.
+    Se já estiver conectado com o cliente errado, reconecta trocando —
+    exceto: com o automático LIGADO, tocar/falar usam o cliente de
+    escuta mesmo (não derruba a escuta no meio).
+    """
     voice_client = guild.voice_client if guild else None
     if voice_client and voice_client.is_connected():
-        await _unmute(guild, voice_client)
-        return voice_client
+        auto_on = bool(globals().get("_auto", {}).get("enabled"))
+        if _is_recv_client(voice_client) == bool(recv) or (auto_on and not recv):
+            print(f"[call] já na call cliente={_client_name(voice_client)} "
+                  f"automatico={'ligado' if auto_on else 'desligado'}", flush=True)
+            await _unmute(guild, voice_client)
+            return voice_client
+        # Cliente errado: troca reconectando no mesmo canal.
+        channel = voice_client.channel
+        print(f"[call] trocando cliente {_client_name(voice_client)} -> "
+              f"{'VoiceRecvClient(escuta)' if recv else 'VoiceClient(comum)'}",
+              flush=True)
+        try:
+            await voice_client.disconnect()
+        except Exception:
+            pass
+        await asyncio.sleep(1)
+        try:
+            return await _connect_voice(guild, channel, recv=recv)
+        except Exception as e:
+            print(f"[call] troca de cliente falhou: {e}", flush=True)
+            await send("Não consegui reconectar na call 😅 Tenta `/saircall` e chama de novo.")
+            return None
 
     channel = None
     if getattr(author, "voice", None) and author.voice.channel:
@@ -319,13 +373,7 @@ async def ensure_voice(guild, author, send):
         return None
 
     try:
-        kwargs = {"timeout": 15.0, "self_mute": False}
-        if voice_recv is not None:
-            kwargs["cls"] = voice_recv.VoiceRecvClient
-        vc = await channel.connect(**kwargs)
-        print(f"[call] entrei em {channel.name} conectado={vc.is_connected()}", flush=True)
-        await _unmute(guild, vc)
-        return vc
+        return await _connect_voice(guild, channel, recv=recv)
     except discord.ClientException:
         return guild.voice_client
     except Exception as e:
@@ -992,6 +1040,10 @@ async def do_automatico(guild, author, send, text_channel):
         return
     if _auto["enabled"]:
         _auto_disable()
+        # Volta pro VoiceClient comum: o de escuta quebra o envio de áudio.
+        vc_atual = guild.voice_client if guild else None
+        if vc_atual is not None and vc_atual.is_connected() and _is_recv_client(vc_atual):
+            await ensure_voice(guild, author, send, recv=False)
         await send("🔇 Modo automático **desligado**. Parei de ouvir a call.")
         return
     if voice_recv is None:
@@ -1002,17 +1054,10 @@ async def do_automatico(guild, author, send, text_channel):
         await send("Sem a variável `OPENAI_API_KEY` no Railway eu não consigo "
                    "transcrever a fala, então nem ligo o automático.")
         return
-    vc = await ensure_voice(guild, author, send)
+    # Só aqui entra o VoiceRecvClient (escuta). No resto, cliente comum.
+    vc = await ensure_voice(guild, author, send, recv=True)
     if not vc:
         return
-    if not isinstance(vc, voice_recv.VoiceRecvClient):
-        # Já estava na call com cliente comum: reconecta com o que escuta.
-        channel = vc.channel
-        await vc.disconnect()
-        await asyncio.sleep(1)
-        vc = await channel.connect(timeout=15.0, self_mute=False,
-                                   cls=voice_recv.VoiceRecvClient)
-        await _unmute(guild, vc)
     _auto["enabled"] = True
     _auto["text_channel"] = text_channel
     _auto["last_reply"] = 0.0
@@ -1027,7 +1072,7 @@ async def do_automatico(guild, author, send, text_channel):
         await asyncio.sleep(1.5)
         try:
             if not vc.is_connected():
-                vc = await ensure_voice(guild, author, send)
+                vc = await ensure_voice(guild, author, send, recv=True)
             vc.listen(voice_recv.BasicSink(_auto_on_audio))
         except Exception as e:
             _auto["enabled"] = False

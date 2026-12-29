@@ -181,6 +181,10 @@ custa por uso (centavinhos). Opcional: `OPENAI_TTS_VOICE` troca a voz base
   Intent** ficou ligado (Passo 1.5) e reinicia o serviço no Railway.
 - **Ele entra na call mas fica mudo:** confere se o cargo dele tem permissão
   de **Falar** no canal de voz, e se o ffmpeg instalou (logs do Railway).
+  No log, a linha `[call] entrei em ... cliente=VoiceClient(comum)` é o
+  normal pra tocar/falar; `VoiceRecvClient(escuta)` só aparece com o
+  `/automatico` ligado (a biblioteca de escuta é alpha e quebra o envio
+  de áudio, por isso ela não é mais o padrão).
 - **`/tocar` falha:** o bot tenta o YouTube e cai pro SoundCloud sozinho —
   inclusive se a música começar e a fonte barrar o áudio na hora (403),
   ele troca de fonte automaticamente e avisa no chat. Se avisar que não
