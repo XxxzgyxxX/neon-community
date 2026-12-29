@@ -62,6 +62,37 @@ try:
 except Exception:  # sem a lib, o resto do bot funciona; só o /automatico não
     voice_recv = None
 
+# A lib de escuta (alpha) morre no primeiro pacote opus corrompido/DAVE:
+# OpusError no _decode_packet derruba o PacketRouter inteiro e o
+# /automatico para de ouvir pra sempre. Aqui a gente pula o pacote ruim
+# (silêncio de 20ms + decoder novo) e segue vivo, contando os pulos.
+_opus_skip_count = 0
+if voice_recv is not None:
+    try:
+        from discord.ext.voice_recv import opus as _vr_opus
+        _orig_decode_packet = _vr_opus.PacketDecoder._decode_packet
+
+        def _decode_packet_resiliente(self, packet):
+            global _opus_skip_count
+            try:
+                return _orig_decode_packet(self, packet)
+            except Exception as e:  # discord.opus.OpusError e afins
+                _opus_skip_count += 1
+                if _opus_skip_count == 1 or _opus_skip_count % 50 == 0:
+                    print(f"[automatico] pacote opus pulado "
+                          f"(total={_opus_skip_count}): {type(e).__name__}: {e}",
+                          flush=True)
+                try:
+                    self._decoder = discord.opus.Decoder()
+                except Exception:
+                    pass
+                return packet, b"\x00" * 3840  # 20ms de silêncio 48kHz estéreo
+
+        _vr_opus.PacketDecoder._decode_packet = _decode_packet_resiliente
+        print("[automatico] proteção contra pacote opus corrompido ativa", flush=True)
+    except Exception as e:
+        print(f"[automatico] não consegui aplicar proteção opus: {e}", flush=True)
+
 # ---------------------------------------------------------------------------
 # Configuração da ZGY HUB
 # ---------------------------------------------------------------------------
@@ -162,7 +193,7 @@ def _log_audio_env():
 
 
 def _play_with_log(voice_client, label, source, before_options=None,
-                   options=None, cleanup=None):
+                   options=None, cleanup=None, on_fail=None):
     """Toca capturando o stderr do ffmpeg e logando duração + erro.
 
     Sem isso, ffmpeg sem encoder libopus morre em silêncio: play() retorna
@@ -204,6 +235,14 @@ def _play_with_log(voice_client, label, source, before_options=None,
             pass
         if cleanup:
             cleanup()
+        # Morreu rápido com erro (ex.: 403 do googlevideo no ffmpeg)?
+        # Avisa quem chamou pra tentar outra fonte. Roda na thread do
+        # player: quem recebe agenda a corrotina no loop do bot.
+        if on_fail is not None and error is not None and dur < 3:
+            try:
+                on_fail(dur, error)
+            except Exception as e:
+                print(f"[{label}] on_fail falhou: {e}", flush=True)
 
     voice_client.play(audio, after=_after)
 
@@ -323,6 +362,9 @@ def _openai_tts(texto, path):
         f.write(audio)
 
 
+_openai_key_invalid = False  # 401 da OpenAI: chave do Railway inválida
+
+
 async def speak(voice_client, texto):
     """Fala o texto na call. TTS da OpenAI (voz anime) com fallback gTTS."""
     tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
@@ -333,7 +375,13 @@ async def speak(voice_client, texto):
             await asyncio.to_thread(_openai_tts, texto, tmp.name)
             gerou = True
         except Exception as e:
-            print(f"[falar] TTS OpenAI falhou ({e}), caindo pro gTTS", flush=True)
+            global _openai_key_invalid
+            if "401" in str(e) or "Unauthorized" in str(e):
+                _openai_key_invalid = True
+                print("[falar] TTS OpenAI 401: OPENAI_API_KEY do Railway está "
+                      "INVÁLIDA (confere a variável lá). Caindo pro gTTS.", flush=True)
+            else:
+                print(f"[falar] TTS OpenAI falhou ({e}), caindo pro gTTS", flush=True)
     if not gerou:
         try:
             from gtts import gTTS
@@ -470,7 +518,12 @@ async def conversar_reply(pergunta, nome):
         if resposta:
             return resposta[:600], True
     except Exception as e:
-        print(f"Erro na OpenAI: {e}", flush=True)
+        global _openai_key_invalid
+        if "401" in str(e) or "Unauthorized" in str(e):
+            _openai_key_invalid = True
+            print("[conversar] OpenAI 401: OPENAI_API_KEY do Railway está INVÁLIDA.", flush=True)
+        else:
+            print(f"Erro na OpenAI: {e}", flush=True)
     return random.choice(FRASES_PRONTAS), False
 
 
@@ -533,7 +586,7 @@ def _youtube_title(video_id):
     return titulo or None
 
 
-def extract_track(busca):
+def extract_track(busca, excluir=None):
     """Acha uma faixa tocável. Retorna (stream_url, titulo, fonte) ou None.
 
     Cadeia: YouTube com vários player_client (sem cookies) e, se barrar,
@@ -548,7 +601,7 @@ def extract_track(busca):
     is_youtube = bool(yt_match) or "youtube.com" in busca or "youtu.be" in busca
 
     # 1) YouTube (busca por nome, link do YouTube ou nome vindo do Spotify)
-    if is_youtube or not is_url:
+    if excluir != "YouTube" and (is_youtube or not is_url):
         query = busca if is_url else f"ytsearch1:{busca}"
         for client in YOUTUBE_PLAYER_CLIENTS:
             if time.monotonic() > deadline:
@@ -563,7 +616,7 @@ def extract_track(busca):
                 print(f"[tocar] YouTube client={client} OK em {time.monotonic()-t0:.1f}s: {info.get('title')}", flush=True)
                 return info["url"], info.get("title", "música"), "YouTube"
             print(f"[tocar] YouTube client={client} sem resultado em {time.monotonic()-t0:.1f}s pra: {busca!r}", flush=True)
-    elif is_url:
+    elif is_url and excluir != "link":
         # Link de outro site: tenta direto uma vez.
         try:
             info = _ydl_extract(busca)
@@ -579,7 +632,7 @@ def extract_track(busca):
             nome = _youtube_title(yt_match.group(1))
         except Exception as e:
             print(f"[tocar] oEmbed do YouTube falhou: {e}", flush=True)
-    if nome and time.monotonic() < deadline:
+    if excluir != "SoundCloud" and nome and time.monotonic() < deadline:
         try:
             info = _ydl_extract(f"scsearch3:{nome}")
         except Exception as e:
@@ -683,31 +736,70 @@ async def do_tocar(guild, author, send, busca):
         await send("Eita, não consegui tocar essa agora 😅 "
                    "Tenta outro nome, um link do Spotify ou outra música.")
         return
-    stream_url, title, fonte = resultado
-
-    try:
-        if not voice_client.is_connected():
-            voice_client = await ensure_voice(guild, author, send)
-            if not voice_client:
+    # Toca; se o ffmpeg morrer em <3s com erro (ex.: 403 do googlevideo,
+    # que extrai mas barra o stream), tenta AUTOMATICAMENTE a outra fonte
+    # (YouTube <-> SoundCloud) em vez de deixar a call muda.
+    async def _tocar_resultado(resultado, ja_eh_fallback=False):
+        stream_url, title, fonte = resultado
+        vc = guild.voice_client
+        if vc is None or not vc.is_connected():
+            vc = await ensure_voice(guild, author, send)
+            if not vc:
                 return
-        if voice_client.is_playing():
-            _stop_playing(voice_client)
+        if vc.is_playing():
+            _stop_playing(vc)
             await asyncio.sleep(0.5)
-        _play_with_log(
-            voice_client, "tocar", stream_url,
-            before_options="-nostdin -reconnect 1 -reconnect_streamed 1 "
-                           "-reconnect_delay_max 5",
-            options="-vn")
-        print(f"[tocar] play() ok via {fonte}: {title}", flush=True)
-    except Exception as e:
-        print(f"[tocar] falha ao tocar: {type(e).__name__}: {e}", flush=True)
-        _log_audio_env()
-        await send("Achei a música, mas não consegui tocar ela na call 😅 Tenta de novo.")
-        return
-    if spotify_titulo:
-        await send(f"Tocando agora: **{spotify_titulo}** 🎵 (via {fonte}: {title})")
-    else:
-        await send(f"Tocando agora: **{title}** 🎵 (via {fonte})")
+
+        def _on_fail(dur, error):
+            # Roda na thread do player: agenda no loop do bot.
+            if ja_eh_fallback or fonte not in ("YouTube", "SoundCloud"):
+                asyncio.run_coroutine_threadsafe(
+                    send("Achei a música, mas a fonte barrou a reprodução 😅 "
+                         "Tenta outro nome ou link do Spotify."), bot.loop)
+                return
+            asyncio.run_coroutine_threadsafe(_fallback(fonte), bot.loop)
+
+        try:
+            _play_with_log(
+                vc, "tocar", stream_url,
+                before_options=(
+                    "-nostdin -reconnect 1 -reconnect_streamed 1 "
+                    "-reconnect_delay_max 5 "
+                    '-user_agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                    'AppleWebKit/537.36 (KHTML, like Gecko) '
+                    'Chrome/131.0.0.0 Safari/537.36"'),
+                options="-vn", on_fail=_on_fail)
+            print(f"[tocar] play() ok via {fonte}: {title}", flush=True)
+        except Exception as e:
+            print(f"[tocar] falha ao tocar: {type(e).__name__}: {e}", flush=True)
+            _log_audio_env()
+            await send("Achei a música, mas não consegui tocar ela na call 😅 Tenta de novo.")
+            return
+        if spotify_titulo:
+            await send(f"Tocando agora: **{spotify_titulo}** 🎵 (via {fonte}: {title})")
+        else:
+            await send(f"Tocando agora: **{title}** 🎵 (via {fonte})")
+
+    async def _fallback(fonte_que_falhou):
+        outra = "SoundCloud" if fonte_que_falhou == "YouTube" else "YouTube"
+        print(f"[tocar] playback via {fonte_que_falhou} morreu rápido; "
+              f"tentando {outra}", flush=True)
+        await send(f"⚠️ A fonte {fonte_que_falhou} barrou o áudio. "
+                   f"Tentando pelo {outra}...")
+        try:
+            alt = await asyncio.wait_for(
+                asyncio.to_thread(extract_track, busca, fonte_que_falhou),
+                timeout=SEARCH_TIMEOUT + 5)
+        except Exception as e:
+            print(f"[tocar] fallback {outra} falhou: {e}", flush=True)
+            alt = None
+        if not alt:
+            await send("Eita, a outra fonte também não achou 😅 "
+                       "Tenta outro nome ou um link do Spotify.")
+            return
+        await _tocar_resultado(alt, ja_eh_fallback=True)
+
+    await _tocar_resultado(resultado)
 
 
 async def do_conversar(guild, author, send, texto):
@@ -723,7 +815,13 @@ async def do_conversar(guild, author, send, texto):
         return
 
     resposta, usou_ia = await conversar_reply(texto, author.display_name)
-    aviso = "" if usou_ia else "\n_(modo frase pronta: falta a variável OPENAI_API_KEY no Railway pra eu pensar de verdade)_"
+    if usou_ia:
+        aviso = ""
+    elif _openai_key_invalid:
+        aviso = ("\n_(modo frase pronta: a OPENAI_API_KEY que tá no Railway "
+                 "está inválida — confere/troca ela nas Variables de lá)_")
+    else:
+        aviso = "\n_(modo frase pronta: falta a variável OPENAI_API_KEY no Railway pra eu pensar de verdade)_"
     await send(f"💬 {resposta}{aviso}")
 
     # Fala a resposta na call também, se der (sem atropelar música).
@@ -1048,10 +1146,29 @@ def _slash_edit_send(interaction):
     return send
 
 
+async def _safe_defer(interaction):
+    """Defer que não explode se a interação já expirou (10062)."""
+    try:
+        await interaction.response.defer()
+        return True
+    except discord.NotFound:
+        print(f"[slash] interação expirada (10062) em "
+              f"/{interaction.command.name if interaction.command else '?'}; ignorando",
+              flush=True)
+        return False
+    except Exception as e:
+        print(f"[slash] defer falhou: {e}", flush=True)
+        return False
+
+
 async def _slash_guard(interaction, coro):
     """Toda interação slash sempre recebe resposta final, mesmo em exceção."""
     try:
         await coro
+    except discord.NotFound:
+        print(f"[slash] interação expirada (10062) em "
+              f"/{interaction.command.name if interaction.command else '?'}; ignorando",
+              flush=True)
     except Exception as e:
         print(f"[slash] erro em /{interaction.command.name if interaction.command else '?'}: {e}", flush=True)
         try:
@@ -1073,27 +1190,31 @@ async def saircall_slash(interaction: discord.Interaction):
 @bot.tree.command(name="falar", description="Fala um texto na call, em português", guild=GUILD)
 @app_commands.describe(texto="O que eu devo falar na call")
 async def falar_slash(interaction: discord.Interaction, texto: str):
-    await interaction.response.defer()
+    if not await _safe_defer(interaction):
+        return
     await _slash_guard(interaction, do_falar(interaction.guild, interaction.user, _slash_send(interaction), texto))
 
 
 @bot.tree.command(name="tocar", description="Toca música: nome, link do YouTube ou link do Spotify", guild=GUILD)
 @app_commands.describe(busca="Nome da música, link do YouTube ou link do Spotify")
 async def tocar_slash(interaction: discord.Interaction, busca: str):
-    await interaction.response.defer()
+    if not await _safe_defer(interaction):
+        return
     await _slash_guard(interaction, do_tocar(interaction.guild, interaction.user, _slash_edit_send(interaction), busca))
 
 
 @bot.tree.command(name="conversar", description="Conversa com o My Brother (responde no texto e na call)", guild=GUILD)
 @app_commands.describe(texto="O que tu quer falar comigo")
 async def conversar_slash(interaction: discord.Interaction, texto: str):
-    await interaction.response.defer()
+    if not await _safe_defer(interaction):
+        return
     await _slash_guard(interaction, do_conversar(interaction.guild, interaction.user, _slash_send(interaction), texto))
 
 
 @bot.tree.command(name="automatico", description="(Só ZGY) Liga/desliga a escuta automática da call", guild=GUILD)
 async def automatico_slash(interaction: discord.Interaction):
-    await interaction.response.defer()
+    if not await _safe_defer(interaction):
+        return
     await _slash_guard(interaction, do_automatico(
         interaction.guild, interaction.user, _slash_send(interaction), interaction.channel))
 

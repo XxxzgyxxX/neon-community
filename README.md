@@ -181,9 +181,15 @@ custa por uso (centavinhos). Opcional: `OPENAI_TTS_VOICE` troca a voz base
   Intent** ficou ligado (Passo 1.5) e reinicia o serviço no Railway.
 - **Ele entra na call mas fica mudo:** confere se o cargo dele tem permissão
   de **Falar** no canal de voz, e se o ffmpeg instalou (logs do Railway).
-- **`/tocar` falha:** o bot já tenta vários caminhos do YouTube e cai pro
-  SoundCloud sozinho; se avisar que não achou, tenta outro nome ou link do
-  Spotify. O detalhe técnico fica nos logs do Railway, não no chat.
-  O `/falar` e o `/call` funcionam independente disso.
+- **`/tocar` falha:** o bot tenta o YouTube e cai pro SoundCloud sozinho —
+  inclusive se a música começar e a fonte barrar o áudio na hora (403),
+  ele troca de fonte automaticamente e avisa no chat. Se avisar que não
+  achou, tenta outro nome ou link do Spotify. O detalhe técnico fica nos
+  logs do Railway, não no chat. O `/falar` e o `/call` funcionam
+  independente disso.
+- **Voz robótica / frase pronta mesmo com chave:** se o log mostrar
+  `401` da OpenAI, a `OPENAI_API_KEY` que tá nas Variables do Railway está
+  inválida — gera outra chave na OpenAI e troca o valor lá (nunca cola a
+  chave no chat). Enquanto isso o bot usa a voz reserva (gTTS).
 - **Erro de token nos logs:** a variável `DISCORD_TOKEN` tá errada ou com
   espaço. Cola de novo, só o token pelado.
