@@ -15,7 +15,13 @@ Comandos (barra / e prefixo ! funcionam igual):
 
 Spotify: o Spotify não libera o áudio pra bot tocar direto (DRM). Então,
 quando mandam link do Spotify, o bot descobre o nome/artista pelo oEmbed
-público do Spotify e toca a faixa correspondente pelo YouTube (yt-dlp).
+público do Spotify e toca a faixa correspondente.
+
+Música resiliente, sem cookie de ninguém: tenta o YouTube com vários
+player_client do yt-dlp (android_vr, android, ios, tv, web_safari) e, se
+o YouTube barrar (ex.: "sign in to confirm you're not a bot" em IP de
+hospedagem), cai pra busca no SoundCloud. Erro cru nunca vai pro chat:
+só mensagem amigável; o detalhe fica no log do servidor.
 
 Variáveis de ambiente:
     DISCORD_TOKEN   token do bot (obrigatório). Nunca cole no código!
@@ -115,7 +121,8 @@ async def ensure_voice(guild, author, send):
     except discord.ClientException:
         return guild.voice_client
     except Exception as e:
-        await send(f"Não consegui entrar na call ({e}). Confere se tenho permissão de Conectar e Falar.")
+        print(f"[call] não consegui entrar na call: {e}", flush=True)
+        await send("Não consegui entrar na call 😅 Confere se tenho permissão de Conectar e Falar.")
         return None
 
 
@@ -252,6 +259,112 @@ async def conversar_reply(pergunta, nome):
 
 
 # ---------------------------------------------------------------------------
+# Música: extração resiliente (YouTube multi-cliente -> SoundCloud)
+# ---------------------------------------------------------------------------
+YOUTUBE_PLAYER_CLIENTS = ["android_vr", "android", "ios", "tv", "web_safari"]
+YOUTUBE_URL_RE = re.compile(
+    r"(?:youtube\.com/(?:watch\?[^ ]*v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{6,})"
+)
+
+
+def _ydl_extract(query, player_client=None):
+    """Extrai info com yt-dlp. Retorna dict com url/title ou None."""
+    import yt_dlp
+
+    opts = {
+        "format": "bestaudio/best",
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 12,
+        "retries": 0,
+        "extractor_retries": 0,
+        "ignoreerrors": True,  # pula resultado quebrado/DRM em busca com vários
+    }
+    if player_client:
+        opts["extractor_args"] = {"youtube": {"player_client": [player_client]}}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(query, download=False)
+    if not info:
+        return None
+    if "entries" in info:
+        entries = [e for e in (info.get("entries") or []) if e and e.get("url")]
+        if not entries:
+            return None
+        info = entries[0]
+    if not info.get("url"):
+        return None
+    return info
+
+
+def _youtube_title(video_id):
+    """Nome/artista do vídeo pelo oEmbed público (pra buscar no SoundCloud)."""
+    url = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(
+        f"https://www.youtube.com/watch?v={video_id}", safe=""
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    titulo = (data.get("title") or "").strip()
+    autor = (data.get("author_name") or "").strip()
+    if titulo and autor and autor.lower() not in titulo.lower():
+        return f"{titulo} {autor}"
+    return titulo or None
+
+
+def extract_track(busca):
+    """Acha uma faixa tocável. Retorna (stream_url, titulo, fonte) ou None.
+
+    Cadeia: YouTube com vários player_client (sem cookies) e, se barrar,
+    busca no SoundCloud (scsearch5, pulando faixa DRM/quebrada). Erros vão
+    só pro log do servidor, nunca pro chat.
+    """
+    is_url = busca.startswith("http://") or busca.startswith("https://")
+    yt_match = YOUTUBE_URL_RE.search(busca)
+    is_youtube = bool(yt_match) or "youtube.com" in busca or "youtu.be" in busca
+
+    # 1) YouTube (busca por nome, link do YouTube ou nome vindo do Spotify)
+    if is_youtube or not is_url:
+        query = busca if is_url else f"ytsearch1:{busca}"
+        for client in YOUTUBE_PLAYER_CLIENTS:
+            try:
+                info = _ydl_extract(query, player_client=client)
+            except Exception as e:
+                print(f"[tocar] YouTube client={client} falhou: {e}", flush=True)
+                continue
+            if info:
+                print(f"[tocar] YouTube client={client} OK: {info.get('title')}", flush=True)
+                return info["url"], info.get("title", "música"), "YouTube"
+            print(f"[tocar] YouTube client={client} sem resultado pra: {busca!r}", flush=True)
+    elif is_url:
+        # Link de outro site: tenta direto uma vez.
+        try:
+            info = _ydl_extract(busca)
+            if info:
+                return info["url"], info.get("title", "música"), "link"
+        except Exception as e:
+            print(f"[tocar] link direto falhou: {e}", flush=True)
+
+    # 2) SoundCloud: busca pelo nome (se era link do YouTube, descobre o nome)
+    nome = None if is_url else busca
+    if nome is None and yt_match:
+        try:
+            nome = _youtube_title(yt_match.group(1))
+        except Exception as e:
+            print(f"[tocar] oEmbed do YouTube falhou: {e}", flush=True)
+    if nome:
+        try:
+            info = _ydl_extract(f"scsearch5:{nome}")
+        except Exception as e:
+            print(f"[tocar] SoundCloud falhou: {e}", flush=True)
+            info = None
+        if info:
+            print(f"[tocar] SoundCloud OK: {info.get('title')}", flush=True)
+            return info["url"], info.get("title", "música"), "SoundCloud"
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Ações compartilhadas (prefixo ! e slash / chamam as mesmas funções)
 # ---------------------------------------------------------------------------
 async def do_call(guild, author, send):
@@ -324,25 +437,16 @@ async def do_tocar(guild, author, send, busca):
     if not spotify:
         await send("Procurando a música, peraí...")
     try:
-        import yt_dlp
-
-        ydl_opts = {
-            "format": "bestaudio/best",
-            "noplaylist": True,
-            "quiet": True,
-            "no_warnings": True,
-            "default_search": "ytsearch1",
-        }
-        query = busca if busca.startswith("http") else f"ytsearch1:{busca}"
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = await asyncio.to_thread(lambda: ydl.extract_info(query, download=False))
-        if "entries" in info:
-            info = info["entries"][0]
-        stream_url = info["url"]
-        title = info.get("title", "música")
+        resultado = await asyncio.to_thread(extract_track, busca)
     except Exception as e:
-        await send(f"Não consegui achar/tocar essa música ({e}).")
+        print(f"[tocar] erro inesperado buscando {busca!r}: {e}", flush=True)
+        resultado = None
+    if not resultado:
+        # Nada de erro cru no chat: só o recado amigável (detalhe no log).
+        await send("Eita, não consegui tocar essa agora 😅 "
+                   "Tenta outro nome, um link do Spotify ou outra música.")
         return
+    stream_url, title, fonte = resultado
 
     ffmpeg_opts = {
         "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
@@ -350,9 +454,9 @@ async def do_tocar(guild, author, send, busca):
     }
     voice_client.play(discord.FFmpegPCMAudio(stream_url, **ffmpeg_opts))
     if spotify_titulo:
-        await send(f"Tocando agora: **{spotify_titulo}** 🎵 (via YouTube: {title})")
+        await send(f"Tocando agora: **{spotify_titulo}** 🎵 (via {fonte}: {title})")
     else:
-        await send(f"Tocando agora: **{title}** 🎵")
+        await send(f"Tocando agora: **{title}** 🎵 (via {fonte})")
 
 
 async def do_conversar(guild, author, send, texto):

@@ -107,9 +107,14 @@ floodar a call. Tu (dono) não tem essa espera.
 O Spotify **não libera o áudio** pra bot tocar direto (é protegido, DRM).
 Então o bot faz assim: tu cola o link do Spotify (música, playlist ou
 álbum), ele descobre o **nome e o artista** pelo link público do Spotify e
-toca a **faixa correspondente pelo YouTube**. No chat ele mostra o nome que
+toca a **faixa correspondente**. No chat ele mostra o nome que
 veio do Spotify. Playlist/álbum: por enquanto toca a faixa correspondente
 que ele achar, não enfileira a playlist inteira.
+
+Pra não ficar refém de bloqueio (o YouTube às vezes barra IP de hospedagem
+pedindo "confirm you're not a bot"), o bot tenta vários caminhos do YouTube
+e, se barrar tudo, busca a faixa no **SoundCloud** — sem cookie de ninguém.
+Se mesmo assim não achar, ele avisa no chat de boa, sem despejar erro técnico.
 
 ### 💬 Conversar com IA
 
@@ -140,7 +145,9 @@ avisa no texto que falta a chave — não quebra nada.
   Intent** ficou ligado (Passo 1.5) e reinicia o serviço no Railway.
 - **Ele entra na call mas fica mudo:** confere se o cargo dele tem permissão
   de **Falar** no canal de voz, e se o ffmpeg instalou (logs do Railway).
-- **`!tocar` falha:** o YouTube muda as regras de vez em quando; tenta outro
-  link/nome. O `!falar` e o `!call` funcionam independente disso.
+- **`/tocar` falha:** o bot já tenta vários caminhos do YouTube e cai pro
+  SoundCloud sozinho; se avisar que não achou, tenta outro nome ou link do
+  Spotify. O detalhe técnico fica nos logs do Railway, não no chat.
+  O `/falar` e o `/call` funcionam independente disso.
 - **Erro de token nos logs:** a variável `DISCORD_TOKEN` tá errada ou com
   espaço. Cola de novo, só o token pelado.
