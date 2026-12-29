@@ -31,11 +31,14 @@ Variáveis de ambiente:
 """
 
 import asyncio
+import ctypes.util
+import glob
 import json
 import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -80,23 +83,112 @@ class ZgyVozBot(commands.Bot):
 
 bot = ZgyVozBot(command_prefix="!", intents=intents, help_command=None)
 
-# FFmpegOpusAudio (ffmpeg codifica opus) em vez de FFmpegPCMAudio, que exige
-# libopus carregável pelo discord.py — no Railway/Nix a libopus não fica num
-# caminho que o ctypes acha, e o play() morria com OpusNotLoaded.
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
+_OPUS_TRIED = False
+
+
+def _opus_candidates():
+    seen, out = set(), []
+    def add(x):
+        if x and x not in seen:
+            seen.add(x); out.append(x)
+    add(os.environ.get("OPUS_LIB", "").strip() or None)
+    add(ctypes.util.find_library("opus"))
+    for name in ("libopus.so.0", "libopus.so", "opus"):
+        add(name)
+    # Railway/Nix: libopus fica em /nix/store/<hash>-libopus-*/lib/, fora do
+    # caminho que o ctypes procura sozinho — por isso o glob explícito.
+    for pat in ("/nix/store/*libopus*/lib/libopus.so.0",
+                "/nix/store/*/lib/libopus.so.0",
+                "/usr/lib/*/libopus.so.0", "/usr/lib/libopus.so.0",
+                "/usr/local/lib/libopus.so.0", "/opt/*/lib/libopus.so.0"):
+        for path in sorted(glob.glob(pat)):
+            add(path)
+    return out
+
+
+def _ensure_opus():
+    """Carrega a libopus de verdade (procurando no filesystem)."""
+    global _OPUS_TRIED
+    if discord.opus.is_loaded():
+        return True
+    _OPUS_TRIED = True
+    for cand in _opus_candidates():
+        try:
+            discord.opus.load_opus(cand)
+        except Exception:
+            continue
+        if discord.opus.is_loaded():
+            print(f"[audio] libopus carregada de: {cand}", flush=True)
+            return True
+    print("[audio] libopus NÃO encontrada em nenhum caminho conhecido", flush=True)
+    return False
+
+
+def _ffmpeg_has_libopus():
+    try:
+        out = subprocess.run([FFMPEG, "-hide_banner", "-encoders"],
+                             capture_output=True, text=True, timeout=10).stdout
+        return any("libopus" in line for line in out.splitlines())
+    except Exception as e:
+        print(f"[audio] não consegui sondar encoders do ffmpeg: {e}", flush=True)
+        return False
 
 
 def _log_audio_env():
-    print(f"[audio] ffmpeg={FFMPEG} existe={shutil.which('ffmpeg') is not None}", flush=True)
-    if not discord.opus.is_loaded():
-        for name in ("libopus.so.0", "libopus.so", "opus"):
-            try:
-                discord.opus.load_opus(name)
-                break
-            except Exception:
-                continue
+    print(f"[audio] ffmpeg={FFMPEG} existe={shutil.which('ffmpeg') is not None} "
+          f"encoder_libopus={_ffmpeg_has_libopus()}", flush=True)
+    _ensure_opus()
     print(f"[audio] opus carregado={discord.opus.is_loaded()} "
-          "(não precisa estar: quem codifica é o ffmpeg)", flush=True)
+          f"fonte={'FFmpegPCMAudio' if discord.opus.is_loaded() else 'FFmpegOpusAudio'}",
+          flush=True)
+
+
+def _play_with_log(voice_client, label, source, before_options=None,
+                   options=None, cleanup=None):
+    """Toca capturando o stderr do ffmpeg e logando duração + erro.
+
+    Sem isso, ffmpeg sem encoder libopus morre em silêncio: play() retorna
+    ok, o bot diz "tocando" e não sai som nenhum.
+    """
+    stderr_file = tempfile.TemporaryFile(mode="w+b")
+    kwargs = {"executable": FFMPEG, "stderr": stderr_file}
+    if before_options:
+        kwargs["before_options"] = before_options
+    if options:
+        kwargs["options"] = options
+    if _ensure_opus():
+        audio = discord.FFmpegPCMAudio(source, **kwargs)
+        kind = "FFmpegPCMAudio+libopus"
+    else:
+        audio = discord.FFmpegOpusAudio(source, **kwargs)
+        kind = "FFmpegOpusAudio"
+    started = time.monotonic()
+    print(f"[{label}] play via {kind}", flush=True)
+
+    def _after(error):
+        dur = time.monotonic() - started
+        print(f"[{label}] reprodução terminou em {dur:.1f}s"
+              + (f" erro={type(error).__name__}: {error}" if error else ""),
+              flush=True)
+        if error or dur < 2:
+            try:
+                stderr_file.seek(0)
+                tail = stderr_file.read().decode("utf-8", "ignore").strip().splitlines()[-8:]
+                for line in tail:
+                    print(f"[{label}] ffmpeg: {line}", flush=True)
+                if not tail:
+                    print(f"[{label}] ffmpeg: (stderr vazio)", flush=True)
+            except Exception as e:
+                print(f"[{label}] não consegui ler stderr do ffmpeg: {e}", flush=True)
+        try:
+            stderr_file.close()
+        except Exception:
+            pass
+        if cleanup:
+            cleanup()
+
+    voice_client.play(audio, after=_after)
 
 
 _last_use = {}        # user_id -> timestamp do último falar/tocar
@@ -137,7 +229,9 @@ async def ensure_voice(guild, author, send):
         return None
 
     try:
-        return await channel.connect(timeout=15.0)
+        vc = await channel.connect(timeout=15.0, self_mute=False)
+        print(f'[call] entrei em {channel.name} self_mute={vc.is_connected()}', flush=True)
+        return vc
     except discord.ClientException:
         return guild.voice_client
     except Exception as e:
@@ -157,25 +251,19 @@ async def speak(voice_client, texto):
     except Exception:
         return False
 
-    def cleanup(_error):
+    def cleanup():
         try:
             os.unlink(tmp.name)
         except OSError:
             pass
 
-    def _after(error):
-        if error:
-            print(f"[falar] erro na reprodução: {type(error).__name__}: {error}", flush=True)
-        cleanup(error)
-
     try:
         if voice_client.is_playing():
             voice_client.stop()
-        voice_client.play(
-            discord.FFmpegOpusAudio(tmp.name, executable=FFMPEG), after=_after)
+        _play_with_log(voice_client, "falar", tmp.name, cleanup=cleanup)
     except Exception as e:
         print(f"[falar] falha ao tocar: {type(e).__name__}: {e}", flush=True)
-        cleanup(e)
+        cleanup()
         return False
     return True
 
@@ -500,20 +588,6 @@ async def do_tocar(guild, author, send, busca):
         return
     stream_url, title, fonte = resultado
 
-    ffmpeg_opts = {
-        "executable": FFMPEG,
-        "before_options": "-nostdin -reconnect 1 -reconnect_streamed 1 "
-                          "-reconnect_delay_max 5",
-        "options": "-vn",
-    }
-
-    def _after(error):
-        if error:
-            print(f"[tocar] erro durante a reprodução: "
-                  f"{type(error).__name__}: {error}", flush=True)
-        else:
-            print("[tocar] reprodução terminou", flush=True)
-
     try:
         if not voice_client.is_connected():
             voice_client = await ensure_voice(guild, author, send)
@@ -522,8 +596,11 @@ async def do_tocar(guild, author, send, busca):
         if voice_client.is_playing():
             voice_client.stop()
             await asyncio.sleep(0.5)
-        source = discord.FFmpegOpusAudio(stream_url, **ffmpeg_opts)
-        voice_client.play(source, after=_after)
+        _play_with_log(
+            voice_client, "tocar", stream_url,
+            before_options="-nostdin -reconnect 1 -reconnect_streamed 1 "
+                           "-reconnect_delay_max 5",
+            options="-vn")
         print(f"[tocar] play() ok via {fonte}: {title}", flush=True)
     except Exception as e:
         print(f"[tocar] falha ao tocar: {type(e).__name__}: {e}", flush=True)
