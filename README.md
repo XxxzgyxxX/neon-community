@@ -92,10 +92,12 @@ fácil: digita `/` no chat e o Discord mostra a lista.
 |---|---|
 | `/call` | Entra na call de quem chamou. Se a pessoa não estiver em call, entra no canal de voz **ZGY HUB** |
 | `/falar <texto>` | Fala o texto na call, em português (máx. 200 letras) |
-| `/tocar <nome ou link>` | Toca música: nome, link do YouTube **ou link do Spotify** |
+| `/tocar <nome ou link>` | Toca música: nome ou **qualquer link de música** (Spotify, YouTube/YouTube Music, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music ou outro que o yt-dlp leia). Se já tiver tocando, **entra na fila** |
+| `/fila` | Mostra o que tá tocando e a fila (máx. 20 esperando) |
+| `/pular` | Pula pra próxima da fila |
 | `/conversar <texto>` | Conversa com o My Brother: responde no texto e fala na call |
 | `/automatico` | **Só o ZGY:** liga/desliga a escuta automática da call (ver abaixo) |
-| `/parar` | Para o que estiver tocando/falando |
+| `/parar` | Para o que estiver tocando/falando e **limpa a fila** |
 | `/saircall` | Sai da call |
 | `/ajuda-voz` | Lista os comandos |
 
@@ -103,19 +105,36 @@ Qualquer membro pode usar, mas tem uma espera de 10 segundos entre
 `/falar`/`/tocar` (e 15s no `/conversar`) da mesma pessoa pra ninguém
 floodar a call. Tu (dono) não tem essa espera.
 
-### 🎧 Música pelo Spotify — como funciona (papinho reto)
+### 🎧 Música por qualquer link — como funciona (papinho reto)
 
-O Spotify **não libera o áudio** pra bot tocar direto (é protegido, DRM).
-Então o bot faz assim: tu cola o link do Spotify (música, playlist ou
-álbum), ele descobre o **nome e o artista** pelo link público do Spotify e
-toca a **faixa correspondente**. No chat ele mostra o nome que
-veio do Spotify. Playlist/álbum: por enquanto toca a faixa correspondente
-que ele achar, não enfileira a playlist inteira.
+Tu pode mandar **nome da música ou qualquer link de música**, até colado
+no meio do texto de compartilhamento. Link encurtado (spotify.link,
+link.deezer.com, apple.co, amzn.to...) o bot segue o redirect com timeout
+curto só pra identificar a fonte.
+
+- **YouTube/YouTube Music, SoundCloud e link genérico** que o yt-dlp sabe
+  ler: toca **direto da fonte**.
+- **Spotify, Deezer, Apple Music, Tidal e Amazon Music** não liberam o
+  áudio pra bot tocar direto (DRM/login). Aí o bot descobre só o
+  **nome e o artista** pelos metadados públicos do link (oEmbed, API
+  pública do Deezer ou página pública — sem burlar DRM, login ou
+  paywall) e toca a **faixa correspondente**. Playlist/álbum: toca a
+  faixa correspondente que achar, não enfileira a playlist inteira.
+- Se o bot não conseguir identificar a música pelo link, ele pede o
+  nome dela no chat, sem despejar erro técnico.
+
+**Fila:** se já tiver música tocando, o `/tocar` novo **enfileira** em vez
+de recusar. Quando a faixa termina, a próxima toca sozinha. `/fila`
+mostra a fila, `/pular` pula pra próxima e `/parar` para tudo e limpa a
+fila (máx. 20 esperando). Repetir a mesma música em até 25 minutos usa
+cache de busca, sem refazer a busca lenta.
 
 Pra não ficar refém de bloqueio (o YouTube às vezes barra IP de hospedagem
-pedindo "confirm you're not a bot"), o bot tenta vários caminhos do YouTube
-e, se barrar tudo, busca a faixa no **SoundCloud** — sem cookie de ninguém.
-Se mesmo assim não achar, ele avisa no chat de boa, sem despejar erro técnico.
+pedindo "confirm you're not a bot"), o bot tenta o YouTube e, se barrar,
+busca a faixa no **SoundCloud** — sem cookie de ninguém. Se o stream
+morrer no começo (ex.: 403), ele tenta a outra fonte sozinho e, se a
+faixa falhar de vez, pula pra próxima da fila sem travar. Se mesmo assim
+não achar, ele avisa no chat de boa, sem despejar erro técnico.
 
 ### 💬 Conversar com IA
 
