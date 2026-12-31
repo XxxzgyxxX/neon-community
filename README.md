@@ -1,7 +1,10 @@
 # ZGY VOZ — bot de call da ZGY HUB 🎙️
 
-Esse é o **segundo bot** do servidor, só pra call de voz: entra na call,
-fala texto e toca música. O bot principal (texto, `!limpar` etc.) continua
+Esse é o **segundo bot** do servidor, **só de música na call**: entra na
+call e toca música. Ele **não escuta, não transcreve, não conversa e não
+fala texto** (essas funções foram removidas a pedido do ZGY em 2026-12-31)
+e **não precisa de `OPENAI_API_KEY`** — se essa variável existir no
+Railway, pode apagar. O bot principal (texto, `!limpar` etc.) continua
 como está — esse aqui é separado e **não tem permissão de apagar nada**.
 
 Segue os passos na ordem. Dá pra fazer quase tudo pelo celular.
@@ -91,19 +94,16 @@ fácil: digita `/` no chat e o Discord mostra a lista.
 | Comando | O que faz |
 |---|---|
 | `/call` | Entra na call de quem chamou. Se a pessoa não estiver em call, entra no canal de voz **ZGY HUB** |
-| `/falar <texto>` | Fala o texto na call, em português (máx. 200 letras) |
 | `/tocar <nome ou link>` | Toca música: nome ou **qualquer link de música** (Spotify, YouTube/YouTube Music, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music ou outro que o yt-dlp leia). Se já tiver tocando, **entra na fila** |
 | `/fila` | Mostra o que tá tocando e a fila (máx. 20 esperando) |
 | `/pular` | Pula pra próxima da fila |
-| `/conversar <texto>` | Conversa com o My Brother: responde no texto e fala na call |
-| `/automatico` | **Só o ZGY:** liga/desliga a escuta automática da call (ver abaixo) |
-| `/parar` | Para o que estiver tocando/falando e **limpa a fila** |
+| `/parar` | Para a música e **limpa a fila** |
 | `/saircall` | Sai da call |
 | `/ajuda-voz` | Lista os comandos |
 
-Qualquer membro pode usar, mas tem uma espera de 10 segundos entre
-`/falar`/`/tocar` (e 15s no `/conversar`) da mesma pessoa pra ninguém
-floodar a call. Tu (dono) não tem essa espera.
+Qualquer membro pode usar, mas tem uma espera de 10 segundos entre um
+`/tocar` e outro da mesma pessoa pra ninguém floodar a call. Tu (dono)
+não tem essa espera.
 
 ### 🎧 Música por qualquer link — como funciona (papinho reto)
 
@@ -136,59 +136,6 @@ morrer no começo (ex.: 403), ele tenta a outra fonte sozinho e, se a
 faixa falhar de vez, pula pra próxima da fila sem travar. Se mesmo assim
 não achar, ele avisa no chat de boa, sem despejar erro técnico.
 
-### 💬 Conversar com IA
-
-Pra ele conversar de verdade (igual o My Brother), cria mais uma variável
-no Railway (**Variables → New Variable**):
-
-- Nome: `OPENAI_API_KEY`
-- Valor: tua chave da OpenAI (cola direto lá, nunca no chat)
-
-Opcional: `OPENAI_MODEL` pra trocar o modelo (padrão `gpt-4o-mini`,
-baratinho). **Sem a chave**, o `/conversar` responde com frases prontas e
-avisa no texto que falta a chave — não quebra nada.
-
-### 🎙️ Modo automático (ele ouve e responde sozinho)
-
-Com `/automatico` (ou `!automatico`) o ZGY liga a escuta: o bot passa a
-**ouvir quem fala na call**, transcreve a fala, posta a transcrição e a
-resposta no chat de texto e **fala a resposta na call**, tudo sozinho.
-Mandando `/automatico` de novo, desliga. Detalhes:
-
-- **Só o ZGY** liga/desliga, e o padrão é **desligado** (não fica ouvindo
-  escondido: ao ligar, ele avisa no chat que está ouvindo).
-- Ele **não** dá salve ao entrar nem solta frase periódica: só responde
-  quando alguém fala de verdade (fala de 1s a 15s, com ~1s de silêncio no fim).
-- Enquanto toca música ou ele mesmo fala, ele **ignora** a escuta (não se
-  ouve nem interrompe a música). Espera ~18s entre uma resposta e outra.
-- Precisa da variável `OPENAI_API_KEY` (a mesma do `/conversar`). Sem ela,
-  o automático nem liga. Com chave **inválida (401)** ele ouve a fala mas
-  não transcreve, e avisa no chat — troca a chave nas Variables do Railway.
-- A escuta descriptografa o **DAVE** (criptografia obrigatória da call)
-  com a sessão do próprio discord.py antes de decodificar o áudio; a
-  biblioteca de escuta sozinha não sabe DAVE e ficava surda. Pra conferir:
-  liga o automático, fala na call e manda `!diagnostico` — a linha
-  `escuta: pacotes=... dave_ok=...` tem que subir.
-- ⚠️ **Custa por uso:** cada fala respondida gasta transcrição + resposta na
-  OpenAI (modelos baratinhos, centavos por conversa, mas soma se deixar
-  ligado o dia todo com a call cheia). Desliga quando não for usar.
-- Opcional: `OPENAI_TRANSCRIBE_MODEL` troca o modelo de transcrição
-  (padrão `gpt-4o-mini-transcribe`).
-
-### 🗣️ Voz do bot (estilo anime)
-
-Com a `OPENAI_API_KEY` no Railway, o bot fala com o **TTS da OpenAI**
-(modelo `gpt-4o-mini-tts`, voz `shimmer`) instruído a soar como uma
-personagem de anime japonês — voz feminina jovem, aguda, fofinha e sapeca —
-falando português brasileiro em ritmo ágil. Vale pro `/falar`, pro
-`/conversar` e pras respostas do modo automático.
-
-⚠️ É uma **aproximação** desse estilo, não a voz idêntica de nenhuma pessoa
-ou assistente específico. Sem a chave (ou se a OpenAI falhar), ele volta
-sozinho pra voz gratuita do Google (gTTS). Cada fala com TTS da OpenAI
-custa por uso (centavinhos). Opcional: `OPENAI_TTS_VOICE` troca a voz base
-(ex.: `nova`, `coral`) e `OPENAI_TTS_MODEL` troca o modelo.
-
 ## Segurança — lê isso aqui 🔒
 
 - **Token é senha.** Quem pega o token controla o bot. Nunca manda no chat,
@@ -207,22 +154,16 @@ custa por uso (centavinhos). Opcional: `OPENAI_TTS_VOICE` troca a voz base
 - **Ele entra na call mas fica mudo:** confere se o cargo dele tem permissão
   de **Falar** no canal de voz, e se o ffmpeg instalou (logs do Railway).
   No log, a linha `[call] entrei em ... cliente=VoiceClient(comum)` é o
-  normal pra tocar/falar; `VoiceRecvClient(escuta)` só aparece com o
-  `/automatico` ligado (a biblioteca de escuta é alpha e quebra o envio
-  de áudio, por isso ela não é mais o padrão). **Causa conhecida de
+  normal pra tocar música (o bot entra surdo de propósito: ele não
+  escuta ninguém). **Causa conhecida de
   silêncio total:** `davey` 0.2.x com discord.py 2.7.1 — o bot toca e
   acende verde, mas ninguém ouve. O `requirements.txt` já prende
   `davey>=0.1.6,<0.2`; confere no log a linha `[versoes]` (tem que
-  mostrar davey 0.1.x) ou manda `!diagnostico` no chat (só o ZGY).
+  mostrar davey 0.1.x).
 - **`/tocar` falha:** o bot tenta o YouTube e cai pro SoundCloud sozinho —
   inclusive se a música começar e a fonte barrar o áudio na hora (403),
   ele troca de fonte automaticamente e avisa no chat. Se avisar que não
   achou, tenta outro nome ou link do Spotify. O detalhe técnico fica nos
-  logs do Railway, não no chat. O `/falar` e o `/call` funcionam
-  independente disso.
-- **Voz robótica / frase pronta mesmo com chave:** se o log mostrar
-  `401` da OpenAI, a `OPENAI_API_KEY` que tá nas Variables do Railway está
-  inválida — gera outra chave na OpenAI e troca o valor lá (nunca cola a
-  chave no chat). Enquanto isso o bot usa a voz reserva (gTTS).
+  logs do Railway, não no chat. O `/call` funciona independente disso.
 - **Erro de token nos logs:** a variável `DISCORD_TOKEN` tá errada ou com
   espaço. Cola de novo, só o token pelado.
