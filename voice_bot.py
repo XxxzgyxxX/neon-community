@@ -506,14 +506,31 @@ async def ensure_voice(guild, author, send, recv=False):
     """
     voice_client = guild.voice_client if guild else None
     if voice_client and voice_client.is_connected():
+        # Se quem chamou está em OUTRA call, muda pra call dele. Sem isso o
+        # bot ficava preso no canal antigo respondendo "Cheguei! Tô na call
+        # ZGY HUB" pra quem chamou do canal VOICE (bug visto em 2026-12-31).
+        author_channel = None
+        if getattr(author, "voice", None) and author.voice.channel:
+            author_channel = author.voice.channel
+        if author_channel is not None and voice_client.channel.id != author_channel.id:
+            try:
+                await voice_client.move_to(author_channel)
+                print(f"[call] mudei pra call de quem chamou: {author_channel.name}",
+                      flush=True)
+            except Exception as e:
+                print(f"[call] não consegui mudar de canal: {e}", flush=True)
+                await send("Não consegui entrar na tua call 😅 Confere se tenho "
+                           "permissão de Ver, Conectar e Falar nesse canal.")
+                return None
         auto_on = bool(globals().get("_auto", {}).get("enabled"))
         if _is_recv_client(voice_client) == bool(recv) or (auto_on and not recv):
             print(f"[call] já na call cliente={_client_name(voice_client)} "
                   f"automatico={'ligado' if auto_on else 'desligado'}", flush=True)
             await _unmute(guild, voice_client)
             return voice_client
-        # Cliente errado: troca reconectando no mesmo canal.
-        channel = voice_client.channel
+        # Cliente errado: troca reconectando no canal de quem chamou
+        # (ou no canal atual, se quem chamou não estiver numa call).
+        channel = author_channel or voice_client.channel
         print(f"[call] trocando cliente {_client_name(voice_client)} -> "
               f"{'VoiceRecvClient(escuta)' if recv else 'VoiceClient(comum)'}",
               flush=True)
