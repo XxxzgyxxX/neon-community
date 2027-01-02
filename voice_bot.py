@@ -7,7 +7,6 @@ e NÃO fala texto (funções removidas a pedido do ZGY em 2026-12-31:
 
 Comandos (barra / e prefixo ! funcionam igual):
     /call  !call              entra na call de quem chamou (ou canal ZGY HUB)
-    /saircall  !saircall      sai da call
     /tocar  !tocar <busca>    toca música: nome ou QUALQUER link de música
                               (Spotify, YouTube/YouTube Music, SoundCloud,
                               Deezer, Apple Music, Tidal, Amazon Music ou
@@ -1012,15 +1011,6 @@ async def do_call(guild, author, send):
                    "Manda `/tocar` com o nome ou link da música.")
 
 
-async def do_saircall(guild, send):
-    _music_clear()  # sai da call = fila morre junto
-    voice_client = guild.voice_client
-    if voice_client and voice_client.is_connected():
-        await voice_client.disconnect()
-        await send("Saí da call. Quando quiser, chama com `/call`.")
-    else:
-        await send("Eu nem tô em call agora.")
-
 
 async def _announce(item, msg):
     """Anuncia o andamento da faixa.
@@ -1380,8 +1370,7 @@ AJUDA_TEXTO = (
     "Se já tiver tocando, entra na fila\n"
     "`/fila` — mostro o que tá tocando e a fila\n"
     "`/pular` — pulo pra próxima da fila\n"
-    "`/parar` — paro a música e limpo a fila\n"
-    "`/saircall` — saio da call"
+    "`/parar` — paro a música e limpo a fila"
 )
 
 
@@ -1402,14 +1391,6 @@ async def on_ready():
 async def call_cmd(ctx):
     if _ok(ctx.guild):
         await do_call(ctx.guild, ctx.author, ctx.send)
-
-
-@bot.command(name="saircall")
-async def saircall_cmd(ctx):
-    if _ok(ctx.guild):
-        await do_saircall(ctx.guild, ctx.send)
-
-
 
 
 @bot.command(name="tocar")
@@ -1514,11 +1495,6 @@ async def _slash_guard(interaction, coro):
 @bot.tree.command(name="call", description="Entra na tua call (ou no canal ZGY HUB)", guild=GUILD)
 async def call_slash(interaction: discord.Interaction):
     await _slash_guard(interaction, do_call(interaction.guild, interaction.user, _slash_send(interaction)))
-
-
-@bot.tree.command(name="saircall", description="Sai da call", guild=GUILD)
-async def saircall_slash(interaction: discord.Interaction):
-    await _slash_guard(interaction, do_saircall(interaction.guild, _slash_send(interaction)))
 
 
 @bot.tree.command(name="tocar", description="Toca música: nome ou qualquer link de música (entra na fila se já tiver tocando)", guild=GUILD)

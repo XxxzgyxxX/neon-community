@@ -98,7 +98,6 @@ fácil: digita `/` no chat e o Discord mostra a lista.
 | `/fila` | Mostra o que tá tocando e a fila (máx. 20 esperando) |
 | `/pular` | Pula pra próxima da fila |
 | `/parar` | Para a música e **limpa a fila** |
-| `/saircall` | Sai da call |
 | `/ajuda-voz` | Lista os comandos |
 
 Qualquer membro pode usar, mas tem uma espera de 10 segundos entre um
