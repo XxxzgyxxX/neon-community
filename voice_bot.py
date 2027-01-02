@@ -197,6 +197,60 @@ def _log_versions():
         print("[versoes] ALERTA: davey AUSENTE - voz nao funciona sem DAVE", flush=True)
 
 
+_AUDIO_FILTER_CHAIN = None
+
+
+def _audio_filter_chain():
+    """Cadeia "full HD" do ffmpeg, sondada uma vez (cache).
+
+    1. loudnorm EBU R128 em -14 LUFS (padrão YouTube/Spotify): faixa
+       baixa sobe pro volume cheio e faixa estourada para de clipar —
+       o stream cru do yt-dlp NÃO vem normalizado, era metade da
+       sensação de "qualidade ruim".
+    2. aresample SoXR precision 28 (resampler de estúdio) pra 48kHz,
+       com dither triangular_hp na conversão final.
+    3. alimiter em 0.95: teto anti-clipping antes do encoder Opus.
+    Cada peça só entra se o ffmpeg do servidor realmente suportar
+    (sondagem com fonte nula); sem suporte, cai pro degrau abaixo
+    em vez de o ffmpeg morrer e a call ficar muda.
+    """
+    global _AUDIO_FILTER_CHAIN
+    if _AUDIO_FILTER_CHAIN is not None:
+        return _AUDIO_FILTER_CHAIN
+
+    def _probe(chain):
+        try:
+            r = subprocess.run(
+                [FFMPEG, "-hide_banner", "-loglevel", "error",
+                 "-f", "lavfi", "-i",
+                 "sine=frequency=440:sample_rate=44100:duration=0.2",
+                 "-af", chain, "-ar", "48000", "-ac", "2",
+                 "-f", "null", "-"],
+                capture_output=True, text=True, timeout=15)
+            return r.returncode == 0
+        except Exception:
+            return False
+
+    resample_soxr = ("aresample=48000:resampler=soxr:precision=28:"
+                     "cheby=1:dither_method=triangular_hp")
+    resample_swr = "aresample=48000:dither_method=triangular_hp"
+    loud = "loudnorm=I=-14:TP=-1.5:LRA=11"
+    limiter = "alimiter=limit=0.95:level=false"
+    for chain in (f"{loud},{resample_soxr},{limiter}",
+                  f"{loud},{resample_swr},{limiter}",
+                  f"{resample_soxr},{limiter}",
+                  f"{resample_swr},{limiter}",
+                  resample_swr):
+        if _probe(chain):
+            _AUDIO_FILTER_CHAIN = chain
+            break
+    else:
+        _AUDIO_FILTER_CHAIN = ""
+    print(f"[audio] cadeia full HD: {_AUDIO_FILTER_CHAIN or '(nenhuma)'}",
+          flush=True)
+    return _AUDIO_FILTER_CHAIN
+
+
 def _log_audio_env():
     _log_versions()
     print(f"[audio] ffmpeg={FFMPEG} existe={shutil.which('ffmpeg') is not None} "
@@ -205,6 +259,7 @@ def _log_audio_env():
     print(f"[audio] opus carregado={discord.opus.is_loaded()} "
           f"fonte={'FFmpegPCMAudio' if discord.opus.is_loaded() else 'FFmpegOpusAudio'}",
           flush=True)
+    _audio_filter_chain()
 
 
 def _play_with_log(voice_client, label, source, before_options=None,
@@ -221,7 +276,9 @@ def _play_with_log(voice_client, label, source, before_options=None,
     # Premium: 48kHz estéreo sempre (taxa nativa do Opus/Discord, sem
     # downsample). No caminho Opus direto, encoder no máximo: VBR,
     # compression_level 10 (melhor qualidade), application audio.
-    premium = "-ar 48000 -ac 2"
+    chain = _audio_filter_chain()
+    premium = (f'-af "{chain}" -ar 48000 -ac 2' if chain
+               else "-ar 48000 -ac 2")
     if _ensure_opus():
         kwargs["options"] = f"{options or ''} {premium}".strip()
         audio = discord.FFmpegPCMAudio(source, **kwargs)
@@ -892,7 +949,33 @@ def _ydl_extract(query, player_client=None):
         entries = [e for e in (info.get("entries") or []) if e and e.get("url")]
         if not entries:
             return None
-        info = entries[0]
+        # Full HD: entre os resultados da busca, NÃO pega cegamente o
+        # primeiro — pontua por bitrate real da fonte, com bônus pra
+        # áudio oficial/Topic e penalidade pra versão alterada
+        # (slowed/reverb/8D/bass boosted/cover/karaoke/live), que é
+        # onde a qualidade percebida morre. Posição na busca desempata
+        # (relevância), e o que a pessoa pediu explicitamente não é
+        # penalizado (pediu slowed? toca slowed).
+        pedido = str(query or "").lower()
+
+        def _score(pos, e):
+            abr = e.get("abr") or e.get("tbr") or 0
+            titulo = str(e.get("title") or "").lower()
+            canal = str(e.get("channel") or e.get("uploader") or "").lower()
+            s = float(abr) - pos * 12
+            if "official audio" in titulo or "áudio oficial" in titulo \
+                    or canal.endswith(" - topic"):
+                s += 35
+            for ruim in ("slowed", "reverb", "8d", "bass boosted",
+                         "cover", "karaoke", "nightcore", "sped up",
+                         "ao vivo", "live at", "remix"):
+                if ruim in titulo and ruim not in pedido:
+                    s -= 45
+            return s
+
+        info = max(enumerate(entries), key=lambda p: _score(p[0], p[1]))[1]
+        print(f"[tocar] busca: {len(entries)} resultados, escolhido "
+              f"{info.get('title')!r} abr={info.get('abr')}", flush=True)
     if not info.get("url"):
         return None
     print(f"[tocar] fonte premium: abr={info.get('abr')} "
@@ -983,7 +1066,7 @@ def _extract_track_uncached(busca, excluir=None, nome_fallback=None,
         if not nome or time.monotonic() >= deadline:
             return None
         try:
-            info = _ydl_extract(f"scsearch3:{nome}")
+            info = _ydl_extract(f"scsearch5:{nome}")
         except Exception as e:
             print(f"[tocar] SoundCloud falhou: {e}", flush=True)
             return None
@@ -1002,11 +1085,11 @@ def _extract_track_uncached(busca, excluir=None, nome_fallback=None,
         # Link direto primeiro (SoundCloud/genérico); se barrar, busca a
         # faixa pelo nome dos metadados no YouTube e depois SoundCloud.
         steps = [(fonte_direta, _try_direct),
-                 ("YouTube", lambda: _try_youtube(f"ytsearch1:{nome}")
+                 ("YouTube", lambda: _try_youtube(f"ytsearch3:{nome}")
                   if nome else None),
                  ("SoundCloud", _try_soundcloud)]
     else:
-        steps = [("YouTube", lambda: _try_youtube(f"ytsearch1:{nome}")),
+        steps = [("YouTube", lambda: _try_youtube(f"ytsearch3:{nome}")),
                  ("SoundCloud", _try_soundcloud)]
     for fonte_step, step in steps:
         if excluir and (excluir == fonte_step

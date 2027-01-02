@@ -110,17 +110,28 @@ Qualquer membro pode usar, mas tem uma espera de 10 segundos entre um
 `/tocar` e outro da mesma pessoa pra ninguém floodar a call. Tu (dono)
 não tem essa espera.
 
-### 🔊 Qualidade premium (máxima)
+### 🔊 Qualidade premium FULL HD (máxima)
 
 O bot toca em **384kbps** (o teto do Discord; o padrão seria só
-128kbps): encoder Opus em banda full, sinal de música, 48kHz estéreo,
-e a fonte é sempre a de **maior bitrate** que o YouTube/SoundCloud
-libera pra aquela faixa. O canal de voz é subido automaticamente até
-o teto que o boost do servidor permite — **sem boost o Discord trava
-o canal em 96kbps**, nível 1 libera 128, nível 2 libera 256 e nível 3
-libera os 384 inteiros. Ou seja: pra ouvir os 384 de verdade no canal,
-o servidor precisa de boost nível 3; sem boost o bot já manda no
-máximo e o canal segura no teto dele.
+128kbps): encoder Opus em banda full, sinal de música, 48kHz estéreo.
+Por cima disso, a cadeia de áudio é de estúdio:
+
+- **Fonte escolhida a dedo**: na busca por nome, o bot compara os
+  primeiros resultados e escolhe o de **maior bitrate real**, com
+  bônus pra áudio oficial/Topic e fugindo de slowed/reverb/8D/cover
+  (a menos que tu peça essa versão).
+- **Normalização EBU R128 em -14 LUFS** (padrão YouTube/Spotify):
+  música baixa sobe pro volume cheio e música estourada para de
+  clipar/distocer.
+- **Reamostragem SoXR precision 28** (resampler de estúdio) pra
+  48kHz, com dither, e **limiter anti-clipping** antes do encoder.
+
+O canal de voz é subido automaticamente até o teto que o boost do
+servidor permite — **sem boost o Discord trava o canal em 96kbps**,
+nível 1 libera 128, nível 2 libera 256 e nível 3 libera os 384
+inteiros. Ou seja: pra ouvir os 384 de verdade no canal, o servidor
+precisa de boost nível 3; sem boost o bot já manda no máximo (fonte,
+cadeia e encoder full HD) e o canal segura no teto dele.
 
 ### 🎧 Música por qualquer link — como funciona (papinho reto)
 
