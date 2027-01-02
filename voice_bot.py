@@ -104,7 +104,9 @@ class ZgyVozBot(commands.Bot):
                   "Confere se o bot foi adicionado com o scope applications.commands.", flush=True)
 
 
-bot = ZgyVozBot(command_prefix="!", intents=intents, help_command=None)
+bot = ZgyVozBot(command_prefix="!", intents=intents, help_command=None,
+                activity=discord.Game(name="ZGY • Premium"),
+                status=discord.Status.online)
 
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 _OPUS_TRIED = False
@@ -1470,6 +1472,12 @@ async def on_guild_join(guild):
 async def on_ready():
     print(f"ZGY VOZ online como {bot.user} (id {bot.user.id})", flush=True)
     _log_audio_env()
+    # Status: Jogando ZGY • Premium
+    try:
+        await bot.change_presence(activity=discord.Game(name="ZGY • Premium"),
+                                  status=discord.Status.online)
+    except Exception as e:
+        print(f"[status] não consegui setar presença: {e}", flush=True)
     # Varredura: se estiver em qualquer servidor que não seja a ZGY HUB, sai.
     for guild in list(bot.guilds):
         if guild.id != GUILD_ID:
