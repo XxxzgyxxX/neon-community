@@ -105,7 +105,7 @@ class ZgyVozBot(commands.Bot):
 
 
 bot = ZgyVozBot(command_prefix="!", intents=intents, help_command=None,
-                activity=discord.Game(name="ZGY • Premium"),
+                activity=discord.Game(name="MUSIC Premium"),
                 status=discord.Status.online)
 
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
@@ -1472,9 +1472,9 @@ async def on_guild_join(guild):
 async def on_ready():
     print(f"ZGY VOZ online como {bot.user} (id {bot.user.id})", flush=True)
     _log_audio_env()
-    # Status: Jogando ZGY • Premium
+    # Status: Jogando MUSIC Premium
     try:
-        await bot.change_presence(activity=discord.Game(name="ZGY • Premium"),
+        await bot.change_presence(activity=discord.Game(name="MUSIC Premium"),
                                   status=discord.Status.online)
     except Exception as e:
         print(f"[status] não consegui setar presença: {e}", flush=True)
