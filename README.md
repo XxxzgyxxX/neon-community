@@ -98,7 +98,7 @@ fácil: digita `/` no chat e o Discord mostra a lista.
 | `/fila` | Mostra o que tá tocando e a fila (máx. 20 esperando) |
 | `/pular` | Pula pra próxima da fila |
 | `/parar` | Para a música e **limpa a fila** |
-| `/ajuda-voz` | Lista os comandos |
+| `/ajuda` (ou `/ajuda-voz`) | Lista os comandos, com botões 🇧🇷 Português / 🇺🇸 English / 🇪🇸 Español pra trocar o idioma da ajuda |
 
 Qualquer membro pode usar, mas tem uma espera de 10 segundos entre um
 `/tocar` e outro da mesma pessoa pra ninguém floodar a call. Tu (dono)

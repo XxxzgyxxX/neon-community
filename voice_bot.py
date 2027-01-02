@@ -15,7 +15,8 @@ Comandos (barra / e prefixo ! funcionam igual):
     /fila  !fila              mostra o que tá tocando e a fila
     /pular  !pular            pula pra próxima da fila
     /parar  !parar            para a música e limpa a fila
-    /ajuda-voz  !ajuda-voz    lista os comandos
+    /ajuda  !ajuda            lista os comandos (botões 🇧🇷/🇺🇸/🇪🇸 trocam o idioma)
+    /ajuda-voz  !ajuda-voz    mesmo que /ajuda
 
 Links: Spotify/Deezer/Apple Music/Tidal/Amazon Music não liberam o áudio
 pra bot tocar direto (DRM/login). Então o bot descobre só o nome/artista
@@ -90,6 +91,9 @@ class ZgyVozBot(commands.Bot):
         await self.invoke(ctx)
 
     async def setup_hook(self):
+        # Botões de idioma da ajuda são persistentes: continuam funcionando
+        # em mensagens antigas mesmo depois de reiniciar o bot.
+        self.add_view(AjudaView())
         # Sincroniza os slash commands só nesta guild (aparece na hora,
         # sem esperar a sincronização global do Discord).
         try:
@@ -1368,16 +1372,78 @@ async def do_parar(guild, send):
         await send("Não tá tocando nada agora.")
 
 
-AJUDA_TEXTO = (
-    "**ZGY VOZ — só música na call** 🎵 (barra `/` ou `!`, tanto faz)\n"
-    "`/call` — entro na tua call (ou no canal 🎧-MUSIC)\n"
-    "`/tocar <nome ou link>` — toco música: nome ou qualquer link de música "
-    "(Spotify, YouTube, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music...). "
-    "Se já tiver tocando, entra na fila\n"
-    "`/fila` — mostro o que tá tocando e a fila\n"
-    "`/pular` — pulo pra próxima da fila\n"
-    "`/parar` — paro a música e limpo a fila"
-)
+AJUDA_TEXTOS = {
+    "pt": (
+        "**ZGY VOZ — só música na call** 🎵 (barra `/` ou `!`, tanto faz)\n"
+        "`/call` — entro na tua call (ou no canal 🎧-MUSIC)\n"
+        "`/tocar <nome ou link>` — toco música: nome ou qualquer link de música "
+        "(Spotify, YouTube, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music...). "
+        "Se já tiver tocando, entra na fila\n"
+        "`/fila` — mostro o que tá tocando e a fila\n"
+        "`/pular` — pulo pra próxima da fila\n"
+        "`/parar` — paro a música e limpo a fila\n"
+        "`/ajuda` — mostro esta ajuda\n"
+        "🌐 Aperta um botão aqui embaixo pra trocar o idioma."
+    ),
+    "en": (
+        "**ZGY VOZ — music only in the call** 🎵 (slash `/` or `!`, either works)\n"
+        "`/call` — I join your call (or the 🎧-MUSIC channel)\n"
+        "`/tocar <name or link>` — I play music: a name or any music link "
+        "(Spotify, YouTube, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music...). "
+        "If something is already playing, it goes to the queue\n"
+        "`/fila` — I show what's playing and the queue\n"
+        "`/pular` — I skip to the next song in the queue\n"
+        "`/parar` — I stop the music and clear the queue\n"
+        "`/ajuda` — I show this help\n"
+        "🌐 Press a button below to change the language."
+    ),
+    "es": (
+        "**ZGY VOZ — solo música en la llamada** 🎵 (barra `/` o `!`, da igual)\n"
+        "`/call` — entro en tu llamada (o en el canal 🎧-MUSIC)\n"
+        "`/tocar <nombre o enlace>` — pongo música: un nombre o cualquier enlace de música "
+        "(Spotify, YouTube, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music...). "
+        "Si ya está sonando algo, entra en la cola\n"
+        "`/fila` — muestro lo que está sonando y la cola\n"
+        "`/pular` — salto a la siguiente canción de la cola\n"
+        "`/parar` — paro la música y limpio la cola\n"
+        "`/ajuda` — muestro esta ayuda\n"
+        "🌐 Toca un botón de abajo para cambiar el idioma."
+    ),
+}
+
+AJUDA_TEXTO = AJUDA_TEXTOS["pt"]
+
+
+class AjudaView(discord.ui.View):
+    """Botões 🇧🇷/🇺🇸/🇪🇸 da ajuda: trocam o idioma da própria mensagem."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def _trocar(self, interaction: discord.Interaction, idioma: str):
+        await interaction.response.edit_message(
+            content=AJUDA_TEXTOS[idioma], view=AjudaView())
+
+    @discord.ui.button(label="Português", emoji="🇧🇷",
+                       style=discord.ButtonStyle.success,
+                       custom_id="zgy_ajuda_pt")
+    async def btn_pt(self, interaction: discord.Interaction,
+                     button: discord.ui.Button):
+        await self._trocar(interaction, "pt")
+
+    @discord.ui.button(label="English", emoji="🇺🇸",
+                       style=discord.ButtonStyle.primary,
+                       custom_id="zgy_ajuda_en")
+    async def btn_en(self, interaction: discord.Interaction,
+                     button: discord.ui.Button):
+        await self._trocar(interaction, "en")
+
+    @discord.ui.button(label="Español", emoji="🇪🇸",
+                       style=discord.ButtonStyle.danger,
+                       custom_id="zgy_ajuda_es")
+    async def btn_es(self, interaction: discord.Interaction,
+                     button: discord.ui.Button):
+        await self._trocar(interaction, "es")
 
 
 def _ok(guild):
@@ -1438,10 +1504,10 @@ async def parar_cmd(ctx):
 
 
 
-@bot.command(name="ajuda-voz")
+@bot.command(name="ajuda-voz", aliases=["ajuda"])
 async def ajuda_voz_cmd(ctx):
     if _ok(ctx.guild):
-        await ctx.send(AJUDA_TEXTO)
+        await ctx.send(AJUDA_TEXTO, view=AjudaView())
 
 
 # ---------------------------------------------------------------------------
@@ -1535,9 +1601,14 @@ async def parar_slash(interaction: discord.Interaction):
     await _slash_guard(interaction, do_parar(interaction.guild, _slash_send(interaction)))
 
 
-@bot.tree.command(name="ajuda-voz", description="Lista os comandos de música", guild=GUILD)
+@bot.tree.command(name="ajuda", description="Lista os comandos de música (botões 🇧🇷/🇺🇸/🇪🇸 trocam o idioma)", guild=GUILD)
+async def ajuda_slash(interaction: discord.Interaction):
+    await interaction.response.send_message(AJUDA_TEXTO, view=AjudaView())
+
+
+@bot.tree.command(name="ajuda-voz", description="Lista os comandos de música (botões 🇧🇷/🇺🇸/🇪🇸 trocam o idioma)", guild=GUILD)
 async def ajuda_voz_slash(interaction: discord.Interaction):
-    await interaction.response.send_message(AJUDA_TEXTO)
+    await interaction.response.send_message(AJUDA_TEXTO, view=AjudaView())
 
 
 def main():
