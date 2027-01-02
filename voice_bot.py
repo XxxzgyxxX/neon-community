@@ -7,11 +7,10 @@ e NÃO fala texto (funções removidas a pedido do ZGY em 2026-12-31:
 
 Comandos (barra / e prefixo ! funcionam igual):
     /call  !call              entra na call de quem chamou (ou canal 🎧-MUSIC)
-    /tocar  !tocar <busca>    toca música: nome ou QUALQUER link de música
-                              (Spotify, YouTube/YouTube Music, SoundCloud,
-                              Deezer, Apple Music, Tidal, Amazon Music ou
-                              outro link que o yt-dlp saiba ler). Se já tiver
-                              música tocando, entra na fila.
+    /tocar  !tocar <busca>    toca música: nome, QUALQUER link de música
+                              ou arquivo de áudio/vídeo do celular
+                              (anexa no /tocar ou manda !tocar com o arquivo).
+                              Se já tiver música tocando, entra na fila.
     /fila  !fila              mostra o que tá tocando e a fila
     /pular  !pular            pula pra próxima da fila
     /parar  !parar            para a música e limpa a fila
@@ -72,6 +71,9 @@ OWNER_ID = 1493316170437099551          # ZGY (snyc.lua)
 TRUSTED_BOT_ID = 1585327735155331215    # bot principal ZGY HUB (testes do Muse)
 
 COOLDOWN_SECONDS = 10        # espera entre tocar da mesma pessoa
+ARQUIVO_MAX_BYTES = 100 * 1024 * 1024  # teto de segurança p/ arquivo do celular
+ARQUIVO_EXTS = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac",
+                ".flac", ".webm", ".mp4", ".mov", ".mkv", ".wma"}
 
 # Qualidade PREMIUM máxima (pedido do ZGY: 360kbps; o teto do Discord
 # é 384kbps em servidor boost nível 3, então o encoder vai em 384).
@@ -1085,6 +1087,23 @@ def extract_track(busca, excluir=None, nome_fallback=None,
 # ---------------------------------------------------------------------------
 # Ações compartilhadas (prefixo ! e slash / chamam as mesmas funções)
 # ---------------------------------------------------------------------------
+def _arquivo_info(arquivo):
+    """Valida anexo do celular; retorna (url, titulo) ou (None, erro)."""
+    if arquivo is None:
+        return None, None
+    nome = getattr(arquivo, "filename", "") or "arquivo"
+    ext = os.path.splitext(nome)[1].lower()
+    ctype = (getattr(arquivo, "content_type", "") or "").lower()
+    if ext not in ARQUIVO_EXTS and not ctype.startswith(("audio/", "video/")):
+        return None, ("Esse arquivo não parece música 😅 Manda áudio/vídeo "
+                      "(mp3, wav, ogg, m4a, flac, mp4...) do celular.")
+    tamanho = getattr(arquivo, "size", 0) or 0
+    if tamanho > ARQUIVO_MAX_BYTES:
+        return None, "Arquivo grande demais 😅 Manda um de até 100 MB."
+    titulo = os.path.splitext(os.path.basename(nome))[0].strip() or "arquivo do celular"
+    return (getattr(arquivo, "url", None), titulo), None
+
+
 async def do_call(guild, author, send):
     voice_client = await ensure_voice(guild, author, send)
     if voice_client:
@@ -1252,7 +1271,13 @@ async def _fallback(guild, item, gen, fonte_que_falhou):
 
 
 async def _resolve_and_play(guild, item, gen):
-    """Resolve link/nome, extrai e toca. Falha avisa e avança a fila."""
+    """Resolve link/nome/arquivo, extrai e toca. Falha avisa e avança."""
+    if item.get("arquivo_url"):
+        await _play_resultado(
+            guild, item, gen,
+            (item["arquivo_url"], item.get("display_titulo") or item["busca"],
+             "arquivo do celular"))
+        return
     busca = item["busca"]
     # Qualquer link de música (mesmo no meio de texto de share)?
     try:
@@ -1326,13 +1351,22 @@ async def _resolve_and_play(guild, item, gen):
     await _play_resultado(guild, item, gen, resultado)
 
 
-async def do_tocar(guild, author, send, busca, text_channel=None):
+async def do_tocar(guild, author, send, busca, text_channel=None, arquivo=None):
     busca = (busca or "").strip()
-    if not busca:
-        await send("Manda o nome ou qualquer link de música, tipo: "
-                   "`/tocar funk animado` ou cola um link do Spotify, "
-                   "YouTube, Deezer, Apple Music...")
+    arq, erro = _arquivo_info(arquivo)
+    if erro:
+        await send(erro)
         return
+    if arq and not arq[0]:
+        await send("Não consegui pegar esse arquivo 😅 Tenta anexar de novo.")
+        return
+    if not busca and not arq:
+        await send("Manda o nome, qualquer link de música ou anexa um "
+                   "arquivo do celular, tipo: `/tocar funk animado`, cola "
+                   "um link, ou usa `/tocar` com o arquivo anexado.")
+        return
+    if arq:
+        busca = arq[1]
     if on_cooldown(author.id):
         await send(f"Calma aí! Espera uns {COOLDOWN_SECONDS} segundinhos entre um comando e outro.")
         return
@@ -1347,7 +1381,8 @@ async def do_tocar(guild, author, send, busca, text_channel=None):
         "send": send,
         "channel": text_channel,
         "title": None,
-        "display_titulo": None,
+        "display_titulo": arq[1] if arq else None,
+        "arquivo_url": arq[0] if arq else None,
         "fallback_pending": False,
     }
     # Tocando/resolvendo ou já tem fila? Enfileira (extração só na vez
@@ -1372,7 +1407,7 @@ async def do_tocar(guild, author, send, busca, text_channel=None):
                    f"e `/pular` pra pular a atual.")
         return
     item["via_send"] = True  # começou na hora: edita a msg do comando
-    await send("🔎 Procurando...")
+    await send("📁 Tocando arquivo do celular..." if arq else "🔎 Procurando...")
     await _resolve_and_play(guild, item, gen)
 
 
@@ -1447,8 +1482,7 @@ AJUDA_TEXTOS = {
     "pt": (
         "**ZGY VOZ — só música na call** 🎵 (barra `/` ou `!`, tanto faz)\n"
         "`/call` — entro na tua call (ou no canal 🎧-MUSIC)\n"
-        "`/tocar <nome ou link>` — toco música: nome ou qualquer link de música "
-        "(Spotify, YouTube, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music...). "
+        "`/tocar <nome, link ou arquivo>` — toco música: nome, qualquer link ou arquivo do celular (anexa o áudio/vídeo no comando). "
         "Se já tiver tocando, entra na fila\n"
         "`/fila` — mostro o que tá tocando e a fila\n"
         "`/pular` — pulo pra próxima da fila\n"
@@ -1459,8 +1493,7 @@ AJUDA_TEXTOS = {
     "en": (
         "**ZGY VOZ — music only in the call** 🎵 (slash `/` or `!`, either works)\n"
         "`/call` — I join your call (or the 🎧-MUSIC channel)\n"
-        "`/tocar <name or link>` — I play music: a name or any music link "
-        "(Spotify, YouTube, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music...). "
+        "`/tocar <name, link or file>` — I play music: a name, any link, or a file from your phone (attach the audio/video). "
         "If something is already playing, it goes to the queue\n"
         "`/fila` — I show what's playing and the queue\n"
         "`/pular` — I skip to the next song in the queue\n"
@@ -1471,8 +1504,7 @@ AJUDA_TEXTOS = {
     "es": (
         "**ZGY VOZ — solo música en la llamada** 🎵 (barra `/` o `!`, da igual)\n"
         "`/call` — entro en tu llamada (o en el canal 🎧-MUSIC)\n"
-        "`/tocar <nombre o enlace>` — pongo música: un nombre o cualquier enlace de música "
-        "(Spotify, YouTube, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music...). "
+        "`/tocar <nombre, enlace o archivo>` — pongo música: un nombre, cualquier enlace o un archivo del celular (adjunta el audio/video). "
         "Si ya está sonando algo, entra en la cola\n"
         "`/fila` — muestro lo que está sonando y la cola\n"
         "`/pular` — salto a la siguiente canción de la cola\n"
@@ -1576,7 +1608,9 @@ async def call_cmd(ctx):
 @bot.command(name="tocar")
 async def tocar_cmd(ctx, *, busca: str = ""):
     if _ok(ctx.guild):
-        await do_tocar(ctx.guild, ctx.author, ctx.send, busca, ctx.channel)
+        arquivo = ctx.message.attachments[0] if ctx.message.attachments else None
+        await do_tocar(ctx.guild, ctx.author, ctx.send, busca, ctx.channel,
+                       arquivo=arquivo)
 
 
 @bot.command(name="fila")
@@ -1677,12 +1711,14 @@ async def call_slash(interaction: discord.Interaction):
     await _slash_guard(interaction, do_call(interaction.guild, interaction.user, _slash_send(interaction)))
 
 
-@bot.tree.command(name="tocar", description="Toca música: nome ou qualquer link de música (entra na fila se já tiver tocando)", guild=GUILD)
-@app_commands.describe(busca="Nome da música ou qualquer link de música (Spotify, YouTube, Deezer, Apple Music...)")
-async def tocar_slash(interaction: discord.Interaction, busca: str):
+@bot.tree.command(name="tocar", description="Toca música: nome, link ou arquivo do celular (entra na fila se já tiver tocando)", guild=GUILD)
+@app_commands.describe(busca="Nome da música ou qualquer link (opcional se anexar arquivo)",
+                       arquivo="Arquivo de música do celular (mp3, wav, ogg, m4a, flac, mp4...)")
+async def tocar_slash(interaction: discord.Interaction, busca: str = "",
+                      arquivo: discord.Attachment = None):
     if not await _safe_defer(interaction):
         return
-    await _slash_guard(interaction, do_tocar(interaction.guild, interaction.user, _slash_edit_send(interaction), busca, interaction.channel))
+    await _slash_guard(interaction, do_tocar(interaction.guild, interaction.user, _slash_edit_send(interaction), busca, interaction.channel, arquivo=arquivo))
 
 
 @bot.tree.command(name="fila", description="Mostra o que tá tocando e a fila de músicas", guild=GUILD)

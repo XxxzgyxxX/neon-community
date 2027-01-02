@@ -100,7 +100,7 @@ fácil: digita `/` no chat e o Discord mostra a lista.
 | Comando | O que faz |
 |---|---|
 | `/call` | Entra na call de quem chamou. Se a pessoa não estiver em call, entra no canal de voz **🎧-MUSIC** |
-| `/tocar <nome ou link>` | Toca música: nome ou **qualquer link de música** (Spotify, YouTube/YouTube Music, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music ou outro que o yt-dlp leia). Se já tiver tocando, **entra na fila** |
+| `/tocar <nome, link ou arquivo>` | Toca música: nome, **qualquer link de música** ou **arquivo do celular** (anexa mp3/wav/ogg/m4a/flac/mp4 no `/tocar`, ou manda `!tocar` com o arquivo anexado). Se já tiver tocando, **entra na fila** |
 | `/fila` | Mostra o que tá tocando e a fila (máx. 20 esperando) |
 | `/pular` | Pula pra próxima da fila |
 | `/parar` | Para a música e **limpa a fila** |
