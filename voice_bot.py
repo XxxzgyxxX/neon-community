@@ -73,6 +73,14 @@ TRUSTED_BOT_ID = 1585327735155331215    # bot principal ZGY HUB (testes do Muse)
 
 COOLDOWN_SECONDS = 10        # espera entre tocar da mesma pessoa
 
+# Qualidade PREMIUM máxima (pedido do ZGY: 360kbps; o teto do Discord
+# é 384kbps em servidor boost nível 3, então o encoder vai em 384).
+# O padrão do discord.py é só 128kbps — era o gargalo. O canal de voz
+# também é subido automaticamente até o teto que o boost do servidor
+# permite (sem boost: 96kbps; nível 1: 128; nível 2: 256; nível 3: 384).
+AUDIO_BITRATE_KBPS = 384
+AUDIO_CHANNEL_BITRATE = AUDIO_BITRATE_KBPS * 1000
+
 GUILD = discord.Object(id=GUILD_ID)
 
 intents = discord.Intents.default()
@@ -208,16 +216,28 @@ def _play_with_log(voice_client, label, source, before_options=None,
     kwargs = {"executable": FFMPEG, "stderr": stderr_file}
     if before_options:
         kwargs["before_options"] = before_options
-    if options:
-        kwargs["options"] = options
+    # Premium: 48kHz estéreo sempre (taxa nativa do Opus/Discord, sem
+    # downsample). No caminho Opus direto, encoder no máximo: VBR,
+    # compression_level 10 (melhor qualidade), application audio.
+    premium = "-ar 48000 -ac 2"
     if _ensure_opus():
+        kwargs["options"] = f"{options or ''} {premium}".strip()
         audio = discord.FFmpegPCMAudio(source, **kwargs)
         kind = "FFmpegPCMAudio+libopus"
     else:
-        audio = discord.FFmpegOpusAudio(source, **kwargs)
+        kwargs["options"] = (
+            f"{options or ''} {premium} -vbr on -compression_level 10 "
+            "-application audio -frame_duration 20 -cutoff 20000").strip()
+        # bitrate explícito: o padrão do FFmpegOpusAudio é 128kbps.
+        # NÃO passar codec="libopus": no discord.py isso vira "copy".
+        audio = discord.FFmpegOpusAudio(
+            source, bitrate=AUDIO_BITRATE_KBPS, **kwargs)
         kind = "FFmpegOpusAudio"
     started = time.monotonic()
-    print(f"[{label}] play via {kind}", flush=True)
+    canal = getattr(voice_client, "channel", None)
+    print(f"[{label}] play via {kind} premium={AUDIO_BITRATE_KBPS}kbps "
+          f"canal={getattr(canal, 'name', '?')} "
+          f"bitrate_canal={getattr(canal, 'bitrate', '?')}", flush=True)
 
     def _after(error):
         dur = time.monotonic() - started
@@ -257,7 +277,14 @@ def _play_with_log(voice_client, label, source, before_options=None,
             except Exception as e:
                 print(f"[{label}] on_done falhou: {e}", flush=True)
 
-    voice_client.play(audio, after=_after)
+    # Encoder Opus premium (caminho PCM): 384kbps, banda full (20kHz),
+    # sinal "music" e sem FEC (FEC rouba bits do áudio; a 384kbps a
+    # prioridade é qualidade). No caminho FFmpegOpusAudio esses kwargs
+    # são ignorados pelo discord.py e vale o bitrate do ffmpeg acima.
+    voice_client.play(
+        audio, after=_after, application="audio",
+        bitrate=AUDIO_BITRATE_KBPS, fec=False, bandwidth="full",
+        signal_type="music")
 
 
 _last_use = {}        # user_id -> timestamp do último tocar
@@ -377,7 +404,42 @@ async def _unmute(guild, vc):
         except Exception as e:
             print(f"[call] não consegui tirar server-mute: {e}", flush=True)
 
+_bitrate_tentado = set()
+
+
+async def _maximizar_bitrate_canal(guild, channel):
+    """Sobe o bitrate do canal até o teto do boost do servidor.
+
+    Sem boost o Discord trava em 96kbps; nível 1: 128, nível 2: 256,
+    nível 3: 384. Se o servidor ganhar boost depois, o bot sobe o canal
+    sozinho na próxima entrada (precisa de Gerenciar Canais; sem a
+    permissão só loga e segue tocando).
+    """
+    try:
+        limite = int(getattr(guild, "bitrate_limit", 96000) or 96000)
+        alvo = min(AUDIO_CHANNEL_BITRATE, limite)
+        atual = int(getattr(channel, "bitrate", 0) or 0)
+        if atual >= alvo:
+            print(f"[audio] canal {channel.name} bitrate={atual} "
+                  f"(teto do servidor={limite})", flush=True)
+            return
+        chave = (channel.id, alvo)
+        if chave in _bitrate_tentado:
+            return
+        _bitrate_tentado.add(chave)
+        await channel.edit(
+            bitrate=alvo,
+            reason="ZGY MUSIC premium: bitrate máximo do canal")
+        print(f"[audio] canal {channel.name} bitrate {atual} -> {alvo}",
+              flush=True)
+    except Exception as e:
+        print(f"[audio] não consegui subir bitrate do canal "
+              f"{getattr(channel, 'name', '?')}: {e} "
+              "(sem Gerenciar Canais ou sem boost)", flush=True)
+
+
 async def _connect_voice(guild, channel):
+    await _maximizar_bitrate_canal(guild, channel)
     vc = await channel.connect(self_mute=False, self_deaf=True)
     await _unmute(guild, vc)
     return vc
@@ -395,6 +457,7 @@ async def ensure_voice(guild, author, send):
             author_channel = author.voice.channel
         if author_channel is not None and voice_client.channel.id != author_channel.id:
             try:
+                await _maximizar_bitrate_canal(guild, author_channel)
                 await voice_client.move_to(author_channel)
                 print(f"[call] mudei pra call de quem chamou: {author_channel.name}",
                       flush=True)
@@ -804,7 +867,10 @@ def _ydl_extract(query, player_client=None):
     import yt_dlp
 
     opts = {
+        # Premium: sempre a maior qualidade de áudio que a fonte libera
+        # (ordenar por bitrate de áudio primeiro; Opus desempata).
         "format": "bestaudio/best",
+        "format_sort": ["abr", "acodec:opus", "asr"],
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
@@ -827,6 +893,10 @@ def _ydl_extract(query, player_client=None):
         info = entries[0]
     if not info.get("url"):
         return None
+    print(f"[tocar] fonte premium: abr={info.get('abr')} "
+          f"tbr={info.get('tbr')} acodec={info.get('acodec')} "
+          f"asr={info.get('asr')} formato={info.get('format_id')}",
+          flush=True)
     return info
 
 
