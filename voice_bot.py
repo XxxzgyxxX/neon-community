@@ -6,7 +6,7 @@ e NÃO fala texto (funções removidas a pedido do ZGY em 2026-12-31:
 "só as funções de música"). Sem dependência de OPENAI_API_KEY.
 
 Comandos (barra / e prefixo ! funcionam igual):
-    /call  !call              entra na call de quem chamou (ou canal ZGY HUB)
+    /call  !call              entra na call de quem chamou (ou canal 🎧-MUSIC)
     /tocar  !tocar <busca>    toca música: nome ou QUALQUER link de música
                               (Spotify, YouTube/YouTube Music, SoundCloud,
                               Deezer, Apple Music, Tidal, Amazon Music ou
@@ -67,7 +67,7 @@ from discord.ext import commands
 # Configuração da ZGY HUB
 # ---------------------------------------------------------------------------
 GUILD_ID = 1557609252749705236          # ZGY HUB - COMMUNITY
-VOICE_CHANNEL_ID = 1557966045774352414  # canal de voz ZGY HUB
+VOICE_CHANNEL_ID = 1588805584965210172  # canal de voz 🎧-MUSIC (casa do bot)
 OWNER_ID = 1493316170437099551          # ZGY (snyc.lua)
 TRUSTED_BOT_ID = 1585327735155331215    # bot principal ZGY HUB (testes do Muse)
 
@@ -372,8 +372,14 @@ async def _unmute(guild, vc):
         except Exception as e:
             print(f"[call] não consegui tirar server-mute: {e}", flush=True)
 
+async def _connect_voice(guild, channel):
+    vc = await channel.connect(self_mute=False, self_deaf=True)
+    await _unmute(guild, vc)
+    return vc
+
+
 async def ensure_voice(guild, author, send):
-    """Garante que o bot está na call de quem chamou (ou no canal ZGY HUB)."""
+    """Garante que o bot está na call de quem chamou (ou no canal 🎧-MUSIC)."""
     voice_client = guild.voice_client if guild else None
     if voice_client and voice_client.is_connected():
         # Se quem chamou está em OUTRA call, muda pra call dele. Sem isso o
@@ -1364,7 +1370,7 @@ async def do_parar(guild, send):
 
 AJUDA_TEXTO = (
     "**ZGY VOZ — só música na call** 🎵 (barra `/` ou `!`, tanto faz)\n"
-    "`/call` — entro na tua call (ou no canal ZGY HUB)\n"
+    "`/call` — entro na tua call (ou no canal 🎧-MUSIC)\n"
     "`/tocar <nome ou link>` — toco música: nome ou qualquer link de música "
     "(Spotify, YouTube, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music...). "
     "Se já tiver tocando, entra na fila\n"
@@ -1385,6 +1391,15 @@ def _ok(guild):
 async def on_ready():
     print(f"ZGY VOZ online como {bot.user} (id {bot.user.id})", flush=True)
     _log_audio_env()
+    # Casa do bot é a call 🎧-MUSIC: ao ligar/religar, entra e fica lá.
+    try:
+        guild = bot.get_guild(GUILD_ID)
+        channel = bot.get_channel(VOICE_CHANNEL_ID)
+        if guild and channel and not (guild.voice_client and guild.voice_client.is_connected()):
+            await _connect_voice(guild, channel)
+            print(f"[call] entrei na casa: {channel.name}", flush=True)
+    except Exception as e:
+        print(f"[call] não consegui entrar na MUSIC ao ligar: {e}", flush=True)
 
 
 @bot.command(name="call")
@@ -1492,7 +1507,7 @@ async def _slash_guard(interaction, coro):
             pass
 
 
-@bot.tree.command(name="call", description="Entra na tua call (ou no canal ZGY HUB)", guild=GUILD)
+@bot.tree.command(name="call", description="Entra na tua call (ou no canal 🎧-MUSIC)", guild=GUILD)
 async def call_slash(interaction: discord.Interaction):
     await _slash_guard(interaction, do_call(interaction.guild, interaction.user, _slash_send(interaction)))
 

@@ -93,7 +93,7 @@ fácil: digita `/` no chat e o Discord mostra a lista.
 
 | Comando | O que faz |
 |---|---|
-| `/call` | Entra na call de quem chamou. Se a pessoa não estiver em call, entra no canal de voz **ZGY HUB** |
+| `/call` | Entra na call de quem chamou. Se a pessoa não estiver em call, entra no canal de voz **🎧-MUSIC** |
 | `/tocar <nome ou link>` | Toca música: nome ou **qualquer link de música** (Spotify, YouTube/YouTube Music, SoundCloud, Deezer, Apple Music, Tidal, Amazon Music ou outro que o yt-dlp leia). Se já tiver tocando, **entra na fila** |
 | `/fila` | Mostra o que tá tocando e a fila (máx. 20 esperando) |
 | `/pular` | Pula pra próxima da fila |
