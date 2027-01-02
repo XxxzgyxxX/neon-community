@@ -1454,9 +1454,31 @@ def _ok(guild):
 # Comandos com prefixo !
 # ---------------------------------------------------------------------------
 @bot.event
+async def on_guild_join(guild):
+    # Bot privado da ZGY HUB: ninguém adiciona em outro servidor.
+    # Se tentarem, ele sai na hora.
+    if guild.id != GUILD_ID:
+        print(f"[privado] adicionado em servidor estranho {guild.name} "
+              f"({guild.id}) — saindo na hora", flush=True)
+        try:
+            await guild.leave()
+        except Exception as e:
+            print(f"[privado] não consegui sair de {guild.name}: {e}", flush=True)
+
+
+@bot.event
 async def on_ready():
     print(f"ZGY VOZ online como {bot.user} (id {bot.user.id})", flush=True)
     _log_audio_env()
+    # Varredura: se estiver em qualquer servidor que não seja a ZGY HUB, sai.
+    for guild in list(bot.guilds):
+        if guild.id != GUILD_ID:
+            print(f"[privado] estava em servidor estranho {guild.name} "
+                  f"({guild.id}) — saindo", flush=True)
+            try:
+                await guild.leave()
+            except Exception as e:
+                print(f"[privado] não consegui sair de {guild.name}: {e}", flush=True)
     # Casa do bot é a call 🎧-MUSIC: ao ligar/religar, entra e fica lá.
     try:
         guild = bot.get_guild(GUILD_ID)

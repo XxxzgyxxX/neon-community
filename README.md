@@ -7,6 +7,12 @@ e **não precisa de `OPENAI_API_KEY`** — se essa variável existir no
 Railway, pode apagar. O bot principal (texto, `!limpar` etc.) continua
 como está — esse aqui é separado e **não tem permissão de apagar nada**.
 
+**Bot privado:** ele só fica no servidor **ZGY HUB - COMMUNITY**. Se
+alguém tentar adicionar em outro servidor, ele sai na hora sozinho
+(`on_guild_join` + varredura no `on_ready`), e os comandos já eram
+travados só nessa guild. Pra fechar de vez, no Developer Portal →
+**Bot** → desliga **Public Bot** (aí só o dono consegue adicionar).
+
 Segue os passos na ordem. Dá pra fazer quase tudo pelo celular.
 
 ---
