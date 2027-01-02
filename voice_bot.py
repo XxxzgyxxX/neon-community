@@ -16,7 +16,6 @@ Comandos (barra / e prefixo ! funcionam igual):
     /pular  !pular            pula pra próxima da fila
     /parar  !parar            para a música e limpa a fila
     /ajuda  !ajuda            lista os comandos (botões 🇧🇷/🇺🇸/🇪🇸 trocam o idioma)
-    /ajuda-voz  !ajuda-voz    mesmo que /ajuda
 
 Links: Spotify/Deezer/Apple Music/Tidal/Amazon Music não liberam o áudio
 pra bot tocar direto (DRM/login). Então o bot descobre só o nome/artista
@@ -1534,8 +1533,8 @@ async def parar_cmd(ctx):
 
 
 
-@bot.command(name="ajuda-voz", aliases=["ajuda"])
-async def ajuda_voz_cmd(ctx):
+@bot.command(name="ajuda")
+async def ajuda_cmd(ctx):
     if _ok(ctx.guild):
         await ctx.send(AJUDA_TEXTO, view=AjudaView())
 
@@ -1635,10 +1634,6 @@ async def parar_slash(interaction: discord.Interaction):
 async def ajuda_slash(interaction: discord.Interaction):
     await interaction.response.send_message(AJUDA_TEXTO, view=AjudaView())
 
-
-@bot.tree.command(name="ajuda-voz", description="Lista os comandos de música (botões 🇧🇷/🇺🇸/🇪🇸 trocam o idioma)", guild=GUILD)
-async def ajuda_voz_slash(interaction: discord.Interaction):
-    await interaction.response.send_message(AJUDA_TEXTO, view=AjudaView())
 
 
 def main():
